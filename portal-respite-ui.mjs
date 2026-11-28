@@ -102,7 +102,21 @@ export function mountRespitePanel(root, transport, { onVisibilityChange }) {
       const control = element(question.type === 'textarea' ? 'textarea' : 'input', '', label);
       control.maxLength = question.maxLength;
       control.required = question.required;
-      return { question, control };
+      if (question.type !== 'textarea') return { question, control };
+
+      function validateText() {
+        // The browser exposes textarea line endings as LF.
+        const value = control.value.trim();
+        let message = '';
+        if (control.required && !value) message = 'Enter an answer for this question.';
+        else if (value.length > question.maxLength) message = `Use ${question.maxLength} characters or fewer.`;
+        else if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(value)) {
+          message = 'Remove control characters such as tabs. Line breaks are allowed.';
+        }
+        control.setCustomValidity(message);
+      }
+      control.addEventListener('input', validateText);
+      return { question, control, validateText };
     });
     selectedParticipant.addEventListener('change', () => {
       participantFields.hidden = selectedParticipant.value !== 'new';
@@ -153,6 +167,9 @@ export function mountRespitePanel(root, transport, { onVisibilityChange }) {
       if (sending || generation !== epoch) return;
       if (!attempt) {
         const selected = dateInputs.filter(item => item.checkbox.checked);
+        if (selectedParticipant.value === 'new') {
+          for (const { validateText } of questions) validateText?.();
+        }
         if (!selected.length || !form.reportValidity()) {
           status.textContent = selected.length ? 'Complete the required answers.' : 'Choose at least one date.';
           return;
