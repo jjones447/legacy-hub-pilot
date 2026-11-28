@@ -8,14 +8,19 @@ export const RESPITE_PARTICIPANT_FIELDS=Object.freeze({
 });
 for(const limit of Object.values(RESPITE_PARTICIPANT_FIELDS))Object.freeze(limit);
 const bools=['personal_care_help','medication_help'];
+const isMultiline = limit => limit > 254;
+const singleLineControls = /[\u0000-\u001f\u007f]/;
+const multilineControls = /[\u0000-\u0009\u000b-\u001f\u007f]/;
 export function validateRespiteParticipantDetails(input){
  if(!input||Object.getPrototypeOf(input)!==Object.prototype||Reflect.ownKeys(input).some(k=>!Object.hasOwn(RESPITE_PARTICIPANT_FIELDS,k)&&!bools.includes(k)))return null;
  const out={};
  for(const [name,[limit,required]] of Object.entries(RESPITE_PARTICIPANT_FIELDS)){
   const d=Object.getOwnPropertyDescriptor(input,name);
   if(!d||!Object.hasOwn(d,'value')||typeof d.value!=='string')return null;
-  const value=d.value.trim();
-  if(value.length>limit||(required&&!value)||/[\u0000-\u001f\u007f]/.test(value))return null;
+  const multiline = isMultiline(limit);
+  const value = (multiline ? d.value.replaceAll('\r\n', '\n') : d.value).trim();
+  const controls = multiline ? multilineControls : singleLineControls;
+  if(value.length>limit||(required&&!value)||controls.test(value))return null;
   out[name]=value;
  }
  for(const name of bools){const d=Object.getOwnPropertyDescriptor(input,name);if(!d||!Object.hasOwn(d,'value')||typeof d.value!=='boolean')return null;out[name]=d.value;}
@@ -47,7 +52,7 @@ export function respiteParticipantQuestions() {
   return Object.entries(labels).map(([key, label]) => {
     const bounds = RESPITE_PARTICIPANT_FIELDS[key];
     return bounds
-      ? { key, label, type: bounds[0] > 254 ? 'textarea' : 'text', maxLength: bounds[0], required: bounds[1] }
+      ? { key, label, type: isMultiline(bounds[0]) ? 'textarea' : 'text', maxLength: bounds[0], required: bounds[1] }
       : { key, label, type: 'boolean', required: true };
   });
 }
