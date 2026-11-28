@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 const root = fileURLToPath(new URL('../..', import.meta.url));
+const publicDependencies = new Set(['portal-support-contract.mjs', 'content/resource-links.json', 'content/resources.json']);
 export async function buildHostedProfile(kind = 'owner') {
   assert.ok(['owner', 'fault'].includes(kind));
   assert.equal(JSON.parse(readFileSync(join(root, 'node_modules/esbuild/package.json'))).version, '0.28.1');
@@ -15,12 +16,13 @@ export async function buildHostedProfile(kind = 'owner') {
     bundle: true, format: 'esm', platform: 'browser', target: 'es2022', write: false, metafile: true,
     sourcemap: false, legalComments: 'none', logLevel: 'silent' });
   assert.equal(bundled.outputFiles.length, 1);
-  assert.ok(Object.keys(bundled.metafile.inputs).every(path => path.startsWith('functions/') || path.startsWith('tests/runtime/profile-hosted-')));
+  assert.ok(Object.keys(bundled.metafile.inputs).every(path => path.startsWith('functions/')
+    || path.startsWith('tests/runtime/profile-hosted-') || publicDependencies.has(path)));
   assert.ok(Object.values(bundled.metafile.outputs).every(output => output.imports.length === 0));
   writeFileSync(join(assets, '_worker.js'), bundled.outputFiles[0].contents, { mode: 0o600 });
   for (const name of ['caregiver-profile.js', 'styles.css']) writeFileSync(join(assets, name), readFileSync(join(root, name)), { mode: 0o600 });
   writeFileSync(join(assets, 'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fictional Profile persistence fixture</title><link rel="stylesheet" href="/styles.css"><main><h1>Fictional Profile persistence fixture</h1><div id="profile"></div></main><script src="/caregiver-profile.js"></script><script src="/fixture-start.js"></script></html>', { mode: 0o600 });
-  writeFileSync(join(assets, 'fixture-start.js'), "const editor = createCaregiverProfileEditor(document.getElementById('profile'), { epoch: () => 1 }); editor.load();\n", { mode: 0o600 });
+  writeFileSync(join(assets, 'fixture-start.js'), readFileSync(join(root, 'tests/runtime/profile-editor-fixture.js')), { mode: 0o600 });
   // Advanced-mode worker must intercept EVERY route; no fall-through static bypass.
   writeFileSync(join(assets, '_routes.json'), JSON.stringify({ version: 1, include: ['/*'], exclude: [] }), { mode: 0o600 });
   const names = readdirSync(assets).sort();

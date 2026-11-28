@@ -17,6 +17,12 @@ function cookie(id = owners[0], expiry = Date.now() + 60000, secret = SECRET) {
 function request({ path = '/api/portal/profile', method = 'GET', origin = ORIGIN, headers = {}, body } = {}) {
   const h = new Headers({ Cookie: cookie(), Origin: ORIGIN, 'Content-Type': 'application/json', ...headers });
   for (const [name, value] of Object.entries(headers)) if (value === null) h.delete(name);
+  try {
+    const value = decodeURIComponent((h.get('Cookie') || '').split('portal_session=')[1] || '');
+    const id = value.split(':')[0];
+    if (id) h.set('X-Profile-Session', createHmac('sha256', value)
+      .update(JSON.stringify(['profile-session-v1', origin, 'owner', id])).digest('hex'));
+  } catch { /* Malformed fixture cookies exercise the early refusal. */ }
   return new Request(origin + path, { method, headers: h, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
 }
 function env(db) { return { ENVIRONMENT: 'preview', PROFILE_FIXTURE_SECRET: SECRET, LEGACY_DB: db }; }
@@ -122,6 +128,17 @@ test('unchanged HMAC/current-owner check and owner-isolated revision CAS are exe
   ]) { assert.ok([400, 409].includes((await call(spec)).status)); assert.equal(witness(f), before); }
   f.raw.prepare("UPDATE caregiver SET status='archived' WHERE id=?").run(owners[0]);
   assert.equal((await call({})).status, 401); assert.equal(witness(f), before);
+});
+
+test('the exact fixture session route returns only the signed owner and Profile proof', async t => {
+  const f = setup(t), adapter = worker(), ambient = env(f.db);
+  const response = await adapter.fetch(request({ path: '/api/portal/me?profile=1' }), ambient);
+  assert.equal(response.status, 200);
+  const payload = await response.json();
+  assert.deepEqual(payload.profile, { id: owners[0] });
+  assert.match(payload.profile_session, /^[a-f0-9]{64}$/);
+  assert.equal((await adapter.fetch(request({ path: '/api/portal/me?profile=1&owner=other' }), ambient)).status, 403);
+  assert.equal((await adapter.fetch(request({ path: '/api/portal/me?profile=1', method: 'POST' }), ambient)).status, 403);
 });
 
 test('fixed asset forwarding strips secrets/cookies, ignores upstream headers and forbids arbitrary paths', async () => {

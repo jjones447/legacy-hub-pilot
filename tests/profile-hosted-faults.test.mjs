@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { fixture } from './helpers/caregiver-profile-fixture.mjs';
 import { saveCaregiverProfile } from '../functions/_lib/caregiver-profile.js';
 import { onRequestPost } from '../functions/api/portal/[[path]].js';
+import { supportSessionProof } from '../functions/_lib/support-session-proof.mjs';
 import { createHostedProfileFixture } from './runtime/profile-hosted-boundary.mjs';
 import { createProfileFaultDb, recoverProfileFault, profileFaultWitness, caregiverDigest, LEDGER_SQL, AUDIT_TRIGGER_SQL, TRIGGER_NAME } from './runtime/profile-hosted-faults.mjs';
 const A = 'profile_ct13_20261121_a_571d390c', B = 'profile_ct13_20261121_b_82e4a90f';
@@ -58,6 +59,7 @@ async function setup(t, scenario = 'archive', owner = A, hooks = {}) {
     const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
     const sig = Buffer.from(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode('session:'+payload))).toString('hex');
     const request = new Request(ORIGIN+'/api/portal/profile'+query,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',Cookie:'portal_session='+encodeURIComponent(payload+':'+(signature??sig))},body:JSON.stringify({revision:rev,fields})});
+    request.headers.set('X-Profile-Session',await supportSessionProof(request,'owner',id,'profile-session-v1'));
     return boundary.fetch(request,{ENVIRONMENT:'preview',PROFILE_FIXTURE_SECRET:SECRET,LEGACY_DB:db});
   }
   return {...f,db,plan,before,call, counts:()=>({productBatches,batches}), row:()=>f.raw.prepare('SELECT * FROM profile_qualification_operation').get(), witness:()=>profileFaultWitness(db,owner)};

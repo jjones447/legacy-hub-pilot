@@ -13,8 +13,11 @@ export default {
       const handler = request.method === 'GET' ? onRequestGet : request.method === 'POST' ? onRequestPost : null;
       return handler ? handler({ request, env }) : new Response(null, { status: 405 });
     }
+    if (request.method === 'GET' && url.pathname === '/api/portal/me' && url.search === '?profile=1') {
+      return onRequestGet({ request, env });
+    }
     // No mint, login, verification, staff, deployment or provider-control endpoint.
-    if (request.method === 'GET' && !url.search && ['/', '/caregiver-profile.js', '/styles.css'].includes(url.pathname)) {
+    if (request.method === 'GET' && !url.search && ['/', '/caregiver-profile.js', '/styles.css', '/fixture-start.js'].includes(url.pathname)) {
       return env.ASSETS.fetch(request);
     }
     return new Response(null, { status: 404 });
