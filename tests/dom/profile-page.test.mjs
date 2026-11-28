@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { PROFILE_SECTIONS } from '../../functions/_lib/caregiver-profile-fields.js';
+import { cookie, fixture as profileBackend } from '../helpers/caregiver-profile-fixture.mjs';
 const read = name => readFileSync(new URL('../../' + name, import.meta.url), 'utf8');
 const response = (status, body) => ({ status, redirected: false, json: async () => body });
 const settle = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -18,10 +19,11 @@ function fixture(handler) {
 }
 const packet = (preferred_name = '', revision = 0) => ({ ok: true, sections: PROFILE_SECTIONS,
   profile: { revision, fields: { first_name: 'Fictional', last_name: 'Owner', email: 'owner@example.invalid', preferred_name } } });
+const session = (id = 'fictional-a') => ({ ok: true, profile: { id }, profile_session: 'a'.repeat(64) });
 test('dedicated page reuses all five field sections; ordinary save and reload retain values, dashboard contains link only', async t => {
   let value = '', rev = 0;
   const f = fixture((url, options) => {
-    if (url.endsWith('/me')) return response(200, { ok: true, profile: { id: 'fictional-a' } });
+    if (url.endsWith('/me?profile=1')) return response(200, session());
     if (options.method === 'POST') { value = JSON.parse(options.body).fields.preferred_name; rev++; return response(200, { ok: true, revision: rev }); }
     return response(200, packet(value, rev));
   }); t.after(() => f.window.close()); await settle();
@@ -45,19 +47,52 @@ test('dedicated page reuses all five field sections; ordinary save and reload re
 test('anonymous session never loads answers and directs user to ordinary portal sign-in', async t => {
   const f = fixture(() => response(401, { ok: false })); t.after(() => f.window.close()); await settle();
   assert.equal(f.root.hidden, true); assert.equal(f.root.querySelector('form'), null);
-  assert.ok(f.requests.every(r => r.url === '/api/portal/me'));
+  assert.ok(f.requests.every(r => r.url === '/api/portal/me?profile=1'));
   assert.match(f.window.document.getElementById('profilePageStatus').textContent, /sign in/i);
 });
 test('account switch before save clears answers and blocks the write', async t => {
   let owner = 'fictional-a';
-  const f = fixture(url => url.endsWith('/me') ? response(200, { ok: true, profile: { id: owner } }) : response(200, packet()));
+  const f = fixture(url => url.endsWith('/me?profile=1') ? response(200, session(owner)) : response(200, packet()));
   t.after(() => f.window.close()); await settle(); f.input('Never send to B'); owner = 'fictional-b'; f.submit(); await settle();
   assert.equal(f.requests.filter(r => r.method === 'POST').length, 0); assert.equal(f.root.hidden, true);
   assert.equal(f.root.textContent, ''); assert.match(f.window.document.getElementById('profilePageStatus').textContent, /account changed/);
 });
+for (const operation of ['GET', 'POST']) {
+  test(`late account switch refuses a Profile ${operation} at matching revisions and clears the editor`, {timeout:5000}, async t => {
+    const backend = profileBackend(); t.after(() => backend.close());
+    const a = await cookie('cg_a'), b = await cookie('cg_b');
+    let refuseAtRequest = operation === 'GET', finish, ready;
+    const boundary = new Promise(resolve => { finish = resolve; });
+    const initialRead = new Promise(resolve => { ready = resolve; });
+    const f = fixture(async (url, options) => {
+      const method = options.method || 'GET';
+      const isOperation = url === '/api/portal/profile';
+      const switchOwner = isOperation && refuseAtRequest && operation === method;
+      const headers = Object.fromEntries(options.headers || []);
+      const reply = await backend.call({path: url, method, rawBody: options.body,
+        headers: {...headers, 'x-profile-session': headers['x-profile-session'] || null, Cookie: switchOwner ? b : a}});
+      if (switchOwner) finish(reply.status);
+      else if (isOperation && method === 'GET') ready(reply.status);
+      return reply;
+    });
+    t.after(() => f.window.close());
+    if (operation === 'POST') {
+      assert.equal(await initialRead, 200);
+      await settle();
+      assert.equal(f.root.querySelector('[name=first_name]').value, 'Fictional A');
+      f.input('Fictional draft A'); refuseAtRequest = true; f.submit();
+    }
+    assert.equal(await boundary, 403);
+    await settle();
+    assert.equal(f.root.textContent, ''); assert.equal(f.root.hidden, true);
+    assert.match(f.window.document.getElementById('profilePageStatus').textContent, /account changed/);
+    assert.equal(backend.raw.prepare('SELECT count(*) n FROM caregiver_profile').get().n, 0);
+    assert.equal(backend.effects.batches, 0);
+  });
+}
 test('pagehide clears answers and late response cannot repopulate; persisted pageshow checks identity again', async t => {
   let resolve, pending = true;
-  const f = fixture(url => url.endsWith('/me') ? response(200, { ok: true, profile: { id: 'fictional-a' } })
+  const f = fixture(url => url.endsWith('/me?profile=1') ? response(200, session())
     : pending ? new Promise(r => { resolve = r; }) : response(200, packet('Fresh')));
   t.after(() => f.window.close()); await settle(); assert.ok(resolve);
   f.window.dispatchEvent(new f.window.Event('pagehide'));
@@ -69,7 +104,7 @@ test('pagehide clears answers and late response cannot repopulate; persisted pag
 });
 test('focus recheck preserves same-owner unsaved changes but clears them on identity failure', async t => {
   let valid = true;
-  const f = fixture(url => url.endsWith('/me') ? response(valid ? 200 : 401, { ok: valid, profile: { id: 'fictional-a' } }) : response(200, packet()));
+  const f = fixture(url => url.endsWith('/me?profile=1') ? response(valid ? 200 : 401, session()) : response(200, packet()));
   t.after(() => f.window.close()); await settle(); f.input('Unsaved');
   f.window.dispatchEvent(new f.window.Event('focus')); await settle();
   assert.equal(f.root.querySelector('[name=preferred_name]').value, 'Unsaved');
@@ -77,7 +112,7 @@ test('focus recheck preserves same-owner unsaved changes but clears them on iden
   assert.equal(f.root.textContent, ''); assert.equal(f.root.hidden, true);
 });
 test('uncertain logout clears answers and cannot repeat POST or reload', async t => {
-  const f = fixture(url => url.endsWith('/me') ? response(200, { ok: true, profile: { id: 'fictional-a' } })
+  const f = fixture(url => url.endsWith('/me?profile=1') ? response(200, session())
     : url.endsWith('/logout') ? response(503, { ok: false }) : response(200, packet()));
   t.after(() => f.window.close()); await settle();
   const btn = f.window.document.getElementById('profilePageLogout'); btn.click(); await settle(); btn.click();
