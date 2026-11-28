@@ -105,6 +105,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'drop-in-respite-page.test.mjs',
   'resource-closeout.test.mjs',
   'resource-links.test.mjs',
+  'saved-resource-schema.test.mjs',
   'respite-visual-preview.test.mjs',
   'respite-pending-store.test.mjs',
   'respite-views.test.mjs',
