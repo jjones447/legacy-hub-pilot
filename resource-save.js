@@ -32,12 +32,14 @@
     if (!token) {
       const link = document.createElement('a');
       link.href = '/portal';
+      link.className = 'pos-rel-z2';
       link.textContent = 'Sign in to save';
       box.append(link);
     } else {
       const button = document.createElement('button');
       button.type = 'button';
-      button.className = 'btn btn-outline btn-sm';
+      // Keep the control above the card's stretched link.
+      button.className = 'btn btn-outline btn-sm pos-rel-z2';
       button.textContent = saved ? 'Saved' : 'Save resource';
       button.disabled = saved;
       const status = document.createElement('span');
