@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomBytes, createHmac } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
+import { supportSessionProof } from '../../functions/_lib/support-session-proof.mjs';
 const root = fileURLToPath(new URL('../..', import.meta.url));
 assert.equal(process.env.PROFILE_RUNTIME_LOCAL, '1', 'Explicit local runtime opt-in required');
 const browserModule = process.env.PROFILE_BROWSER_MODULE;
@@ -45,7 +46,8 @@ sql += "\nINSERT INTO caregiver(id,first_name,email) VALUES ('profile_fixture_a'
 localSql(sql);
 copyFileSync(join(root, 'caregiver-profile.js'), join(assets, 'caregiver-profile.js'));
 copyFileSync(join(root, 'styles.css'), join(assets, 'styles.css'));
-writeFileSync(join(assets, 'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fictional Profile persistence fixture</title><link rel="stylesheet" href="/styles.css"><main><h1>Fictional Profile persistence fixture</h1><div id="profile"></div></main><script src="/caregiver-profile.js"></script><script>window.editor=createCaregiverProfileEditor(document.getElementById("profile"),{epoch:()=>1});editor.load();</script></html>', { mode: 0o600 });
+copyFileSync(join(root, 'tests/runtime/profile-editor-fixture.js'), join(assets, 'fixture-start.js'));
+writeFileSync(join(assets, 'index.html'), '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Fictional Profile persistence fixture</title><link rel="stylesheet" href="/styles.css"><main><h1>Fictional Profile persistence fixture</h1><div id="profile"></div></main><script src="/caregiver-profile.js"></script><script src="/fixture-start.js"></script></html>', { mode: 0o600 });
 function cookie(id, expires = Date.now() + 300000) {
   const payload = id + ':' + expires;
   return encodeURIComponent(payload + ':' + createHmac('sha256', secret).update('session:' + payload).digest('hex'));
@@ -67,9 +69,13 @@ try {
   const origin = 'http://127.0.0.1:' + worker.port;
   const cookies = { a: cookie('profile_fixture_a'), b: cookie('profile_fixture_b') };
   async function call(value, fields, revision = 0, extra = {}) {
-    return fetch(origin + '/api/portal/profile', { method: fields ? 'POST' : 'GET', redirect: 'error',
+    const request = new Request(origin + '/api/portal/profile', { method: fields ? 'POST' : 'GET', redirect: 'error',
       headers: { Cookie: 'portal_session=' + value, Origin: origin, 'Content-Type': 'application/json', ...extra },
       ...(fields ? { body: JSON.stringify({ revision, fields }) } : {}), signal: AbortSignal.timeout(15000) });
+    const owner = decodeURIComponent(value).split(':')[0];
+    const proof = await supportSessionProof(request, 'owner', owner, 'profile-session-v1');
+    if (proof) request.headers.set('X-Profile-Session', proof);
+    return fetch(request);
   }
   for (const value of ['invalid', cookie('profile_fixture_a', Date.now() - 1000), cookie('profile_fixture_archived')]) assert.equal((await call(value)).status, 401);
   checks.push('tampered_expired_archived_refused');

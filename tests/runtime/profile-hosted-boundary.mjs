@@ -1,6 +1,7 @@
 // Hosted synthetic-owner qualification boundary, never a product login route.
 // Dependency injection is for unit tests; the deployed entry pins handlers/manifest.
 const API = '/api/portal/profile';
+const SESSION = '/api/portal/me?profile=1';
 const ASSETS = new Set(['/', '/caregiver-profile.js', '/styles.css', '/fixture-start.js']);
 const TYPES = { '/': 'text/html; charset=utf-8', '/caregiver-profile.js': 'text/javascript; charset=utf-8',
   '/styles.css': 'text/css; charset=utf-8', '/fixture-start.js': 'text/javascript; charset=utf-8' };
@@ -40,13 +41,14 @@ export function createHostedProfileFixture({ manifest, get, post, now = Date.now
     async fetch(request, env) {
       try {
         const time = now(), url = new URL(request.url);
+        const session = url.pathname + url.search === SESSION && request.method === 'GET';
         if (!validManifest(fixed) || time < fixed.startsAt || time >= fixed.expiresAt
             || env.ENVIRONMENT !== 'preview' || url.origin !== fixed.origin
-            || url.username || url.password || url.search || url.hash) return deny();
+            || url.username || url.password || (url.search && !session) || url.hash) return deny();
         const origin = request.headers.get('Origin');
         if ((origin !== null && origin !== fixed.origin)
             || ![null, 'same-origin', 'none'].includes(request.headers.get('Sec-Fetch-Site'))) return deny();
-        if (url.pathname !== API) {
+        if (url.pathname !== API && !session) {
           if (request.method !== 'GET' || !ASSETS.has(url.pathname)) return deny(404);
           // Fixed assets only, with no cookies/authorization/request headers forwarded.
           const asset = await env.ASSETS.fetch(new Request(fixed.origin + url.pathname));
@@ -65,6 +67,7 @@ export function createHostedProfileFixture({ manifest, get, post, now = Date.now
         const forwarded = new Headers({ Cookie: cookie });
         if (origin !== null) forwarded.set('Origin', origin);
         if (request.headers.has('Content-Type')) forwarded.set('Content-Type', request.headers.get('Content-Type'));
+        if (request.headers.has('X-Profile-Session')) forwarded.set('X-Profile-Session', request.headers.get('X-Profile-Session'));
         const safeRequest = new Request(request.url, { method: request.method, headers: forwarded,
           ...(request.method === 'POST' ? { body: request.body, duplex: 'half' } : {}) });
         // The unchanged handler verifies signature/expiry/current owner and write CAS.
