@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { onRequestGet, onRequestPost } from '../../functions/api/portal/[[path]].js';
 import { onRequestGet as staffGet } from '../../functions/api/staff/[[path]].js';
 import { setVerifiedAccessStaffActor } from '../../functions/_lib/agent-confirmation.mjs';
+import { supportSessionProof } from '../../functions/_lib/support-session-proof.mjs';
 
 export const ORIGIN = 'https://profile.synthetic.invalid';
 const SECRET = 'synthetic-profile-signing-key';
@@ -50,8 +51,15 @@ export function fixture(options = {}) {
   };
   const env = { LEGACY_DB: db, PORTAL_TOKEN_SECRET: SECRET, PORTAL_PROFILE_ENABLED: '1' };
   async function call({ method = 'GET', body, id = 'cg_a', headers = {}, path = '/api/portal/profile', rawBody } = {}) {
-    const h = new Headers({ Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: await cookie(id), ...headers });
-    for (const [name, value] of Object.entries(headers)) if (value === null) h.delete(name);
+    const h = new Headers({ Origin: ORIGIN, 'Content-Type': 'application/json', Cookie: await cookie(id) });
+    for (const [name, value] of Object.entries(headers)) {
+      if (value === null) h.delete(name);
+      else h.set(name, value);
+    }
+    if (!Object.keys(headers).some(name => name.toLowerCase() === 'x-profile-session')) {
+      const proof = await supportSessionProof(new Request(ORIGIN + path, { headers: h }), 'owner', id, 'profile-session-v1');
+      if (proof) h.set('X-Profile-Session', proof);
+    }
     const request = new Request(ORIGIN + path, { method, headers: h,
       ...(method === 'POST' ? { body: rawBody ?? JSON.stringify(body) } : {}) });
     return (method === 'POST' ? onRequestPost : onRequestGet)({ request, env });

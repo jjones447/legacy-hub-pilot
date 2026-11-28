@@ -239,6 +239,11 @@ async function parseSessionCookie(cookieHeader, secret) {
   return (await verifiedPortalSession(cookieHeader, secret))?.caregiverId ?? null;
 }
 
+const profileSessionScope = 'profile-session-v1';
+function matchesProfileSession(request, owner) {
+  return matchesSupportSession(request, 'owner', owner, profileSessionScope, 'X-Profile-Session');
+}
+
 async function redeemToken(token, env, secret) {
   const tokenHash = await sha256(token);
   const tokenRow = await env.LEGACY_DB
@@ -401,7 +406,9 @@ export async function onRequestGet({ request, env }) {
 
     if (action === 'profile') {
       const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
-      if (!caregiverId || !await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!await matchesProfileSession(request, caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
+      if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
       const profile = await loadCaregiverProfile(env.LEGACY_DB, caregiverId);
       return profile ? json({ ok: true, profile, sections: PROFILE_SECTIONS }) : json({ ok: false, error: 'unauthorized' }, 401);
     }
@@ -410,6 +417,14 @@ export async function onRequestGet({ request, env }) {
       const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
       if (!caregiverId) {
         return json({ ok: false, error: 'unauthorized' }, 401);
+      }
+
+      if (url.pathname === '/api/portal/me' && url.search === '?profile=1') {
+        if (env.PORTAL_PROFILE_ENABLED !== '1') return json({ ok: false, error: 'not_found' }, 404);
+        if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+        const proof = await supportSessionProof(request, 'owner', caregiverId, profileSessionScope);
+        return proof ? json({ ok: true, profile: { id: caregiverId }, profile_session: proof })
+          : json({ ok: false, error: 'unauthorized' }, 401);
       }
 
       if (url.pathname === '/api/portal/me' && url.search === '?support=1') {
@@ -659,7 +674,9 @@ export async function onRequestPost({ request, env, data }) {
 
     if (action === 'profile') {
       const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
-      if (!caregiverId || !await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!await matchesProfileSession(request, caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
+      if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
       const patch = validateProfilePatch(await readProfileBody(request));
       if (!patch) return json({ ok: false, error: 'invalid_profile' }, 400);
       const result = await saveCaregiverProfile(env.LEGACY_DB, caregiverId, patch);

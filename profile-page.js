@@ -6,30 +6,36 @@
   const notice = document.getElementById('profilePageStatus');
   const retry = document.getElementById('profilePageReload');
   const logout = document.getElementById('profilePageLogout');
-  let epoch = 0, owner = '', stopped = false, starting = false, logoutHold = false;
+  let epoch = 0, session = null, stopped = false, starting = false, logoutHold = false;
   const request = window.fetch.bind(window);
   function clear(message) {
-    epoch++; owner = ''; editor.clear();
+    epoch++; session = null; editor.clear();
     notice.textContent = message; notice.hidden = false;
   }
   async function identity() {
-    const res = await request('/api/portal/me', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    const res = await request('/api/portal/me?profile=1', { credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
     if (res.status !== 200 || res.redirected) throw new Error('session_unavailable');
     const data = await res.json();
-    if (!data?.ok || typeof data.profile?.id !== 'string' || !data.profile.id) throw new Error('session_unavailable');
-    return data.profile.id;
+    if (!data?.ok || typeof data.profile?.id !== 'string' || !data.profile.id
+        || typeof data.profile_session !== 'string' || !/^[a-f0-9]{64}$/.test(data.profile_session)) throw new Error('session_unavailable');
+    return { owner: data.profile.id, proof: data.profile_session };
   }
+  const sameSession = current => session && current.owner === session.owner && current.proof === session.proof;
   async function checkedRequest(url, options) {
     const generation = epoch;
     try {
       const current = await identity();
       if (stopped || generation !== epoch) throw new Error('stale_session');
-      if (!owner || current !== owner) {
+      if (!sameSession(current)) {
         clear('Your signed-in account changed. Reload your profile before continuing.');
         throw new Error('changed_session');
       }
-      const res = await request(url, options);
-      if (generation === epoch && (res.status === 401 || res.status === 403)) {
+      const headers = new Headers(options?.headers);
+      headers.set('X-Profile-Session', session.proof);
+      const res = await request(url, { ...options, headers });
+      if (generation === epoch && res.status === 403) {
+        clear('Your signed-in account changed. Reload your profile before continuing.');
+      } else if (generation === epoch && res.status === 401) {
         clear('Please sign in through the caregiver portal, then return to My Profile.');
       }
       return res;
@@ -53,7 +59,7 @@
     try {
       const current = await identity();
       if (stopped || generation !== epoch) return;
-      owner = current;
+      session = current;
       notice.textContent = 'Your profile is unavailable. Return to the portal or try again later.';
       await editor.load();
     } catch {
@@ -78,14 +84,14 @@
     if (event.persisted && !logoutHold) { stopped = false; logout.disabled = false; void start(); }
   });
   window.addEventListener('focus', async () => {
-    if (stopped || starting || !owner) return;
+    if (stopped || starting || !session) return;
     const generation = epoch;
     // Conceal old answers while checking a session possibly changed in another tab.
     root.hidden = true;
     try {
       const current = await identity();
       if (generation !== epoch || stopped) return;
-      if (current !== owner) clear('Your signed-in account changed. Reload your profile before continuing.');
+      if (!sameSession(current)) clear('Your signed-in account changed. Reload your profile before continuing.');
       else root.hidden = !editor.available;
     } catch {
       if (generation === epoch) clear('Your session could not be checked. Sign in through the portal or reload your profile.');
