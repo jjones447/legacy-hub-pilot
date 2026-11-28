@@ -61,13 +61,30 @@ test('mount renders pinned wording and sends each selected date with its own key
     const form = complete(root, { createParticipant: true });
     const participantFields = form.querySelectorAll('fieldset')[2];
     const fields = (await readOwnerRespiteView(db, 'owner')).participant_questions;
-    [...participantFields.querySelectorAll('input,textarea,select')].forEach((control, index) => {
+    const controls = [...participantFields.querySelectorAll('input,textarea,select')];
+    controls.forEach((control, index) => {
       const question = fields[index];
       const value = participantDetails[question.key];
       control.value = question.type === 'boolean' ? (value ? 'yes' : 'no') : value;
     });
+    const mobility = controls[fields.findIndex(field => field.key === 'mobility')];
+    const input = () => mobility.dispatchEvent(new root.ownerDocument.defaultView.Event('input'));
+    mobility.value = 'Uses a walker.\tNeeds a ramp.';
+    input();
+    assert.match(mobility.validationMessage, /control characters/i);
+    form.requestSubmit();
+    assert.equal(requests.length, 0);
+
+    const multiline = 'Uses a walker.\nNeeds a ramp.';
+    mobility.value = multiline;
+    input();
+    assert.equal(mobility.validationMessage, '');
     form.requestSubmit();
     await until(() => root.querySelector('[role="status"]').textContent.includes('pending staff review'));
+    const stored = raw.prepare('SELECT details_json FROM respite_participant').get();
+    assert.equal(JSON.parse(stored.details_json).mobility, multiline);
+    const pending = raw.prepare('SELECT details_json FROM respite_request').all();
+    assert.deepEqual(pending.map(row => JSON.parse(row.details_json).participant.mobility), [multiline, multiline]);
     assert.equal(requests.length, 2);
     assert.notEqual(requests[0].request_id, requests[1].request_id);
     assert.equal(requests[0].participant_id, requests[1].participant_id);
