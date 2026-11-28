@@ -1,6 +1,7 @@
 import { loadCaregiverProfile } from './caregiver-profile.js';
 import { currentRespiteAckVersions, readRespiteAckVersions } from './respite-acknowledgments.mjs';
 import { buildRespiteRequestSnapshot, respiteCaregiverContact } from './respite-request-snapshot.mjs';
+import { respiteTrialWriteFence } from './respite-trial-write.mjs';
 
 // Owner identity comes from the verified portal session.
 const ID = /^[A-Za-z0-9_-]{1,160}$/;
@@ -28,18 +29,20 @@ async function hash(value) {
 }
 
 const ownerActive = (db, id) => db.prepare("SELECT id FROM caregiver WHERE id=? AND status!='archived'").bind(id).first();
-const find = (db, owner, key) => db.prepare(`SELECT r.id,r.event_id,r.participant_id,r.revision,
+const find = (db, owner, key, trial) => db.prepare(`SELECT r.id,r.event_id,r.participant_id,r.revision,
     r.status,r.needs_review,r.created_at,r.payload_digest
   FROM respite_request r JOIN caregiver c ON c.id=r.caregiver_id
-  WHERE r.request_key=? AND r.caregiver_id=? AND c.status!='archived'`).bind(key, owner).first();
+  WHERE r.request_key=? AND r.caregiver_id=? AND c.status!='archived'${trial.condition}`)
+  .bind(key, owner, ...trial.bindings).first();
 const receipt = row => ({
   id: row.id, event_id: row.event_id, participant_id: row.participant_id, revision: row.revision,
   status: row.status, needs_review: Boolean(row.needs_review), created_at: row.created_at,
 });
 
-export async function createPendingRespiteRequest(db, ownerId, body) {
+export async function createPendingRespiteRequest(db, ownerId, body, trialExpiresAtMs) {
   const input = validatePendingRespiteCreate(body);
   if (typeof ownerId !== 'string' || !ID.test(ownerId) || !input) return { ok: false, error: 'invalid_request' };
+  const trial = respiteTrialWriteFence(trialExpiresAtMs);
   // The form echoes the versions it displayed. The policy artifact sets the
   // stored versions independently of the values supplied by the browser.
   if (!currentRespiteAckVersions(input.acknowledgment_versions)) {
@@ -68,7 +71,7 @@ export async function createPendingRespiteRequest(db, ownerId, body) {
   const reconcile = row => row.payload_digest === digest
     ? { ok: true, ...receipt(row), replayed: true }
     : { ok: false, error: 'idempotency_conflict' };
-  const old = await find(db, ownerId, key);
+  const old = await find(db, ownerId, key, trial);
   if (old) return reconcile(old);
 
   const id = 'rr_' + crypto.randomUUID();
@@ -79,10 +82,10 @@ export async function createPendingRespiteRequest(db, ownerId, body) {
         SELECT ?,c.id,?,?,?,?,?,?,?,?,?,datetime('now')
         FROM caregiver c LEFT JOIN caregiver_profile p ON p.caregiver_id=c.id
         WHERE c.id=? AND c.status!='archived' AND c.email IS ? AND COALESCE(p.revision,0)=?
-        AND (p.revision IS NOT NULL OR (c.first_name IS ? AND c.last_name IS ? AND c.phone IS ?))`)
+        AND (p.revision IS NOT NULL OR (c.first_name IS ? AND c.last_name IS ? AND c.phone IS ?))${trial.condition}`)
         .bind(id, participant.id, input.event_id, key, digest, serialized, participant.revision,
           Number(input.first_time), versions.privacy, versions.nonmedical,
-          ownerId, email, profile.revision, first_name ?? null, last_name ?? null, phone ?? null),
+          ownerId, email, profile.revision, first_name ?? null, last_name ?? null, phone ?? null, ...trial.bindings),
       // A zero-row write on late owner or Profile changes must abort even if
       // another statement in this batch could otherwise insert an audit.
       db.prepare(`INSERT INTO audit_log(actor,action,entity,entity_id,after_json)
@@ -92,10 +95,10 @@ export async function createPendingRespiteRequest(db, ownerId, body) {
         })),
     ]);
   } catch {
-    const winner = await find(db, ownerId, key);
+    const winner = await find(db, ownerId, key, trial);
     return winner ? reconcile(winner) : { ok: false, error: 'outcome_unknown' };
   }
-  const saved = await find(db, ownerId, key);
+  const saved = await find(db, ownerId, key, trial);
   return saved?.payload_digest === digest
     ? { ok: true, ...receipt(saved), replayed: false }
     : { ok: false, error: 'outcome_unknown' };

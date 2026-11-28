@@ -12,7 +12,7 @@ const staffRoute = '/api/staff/respite';
 const staffEmail = 'staff@example.invalid';
 
 async function setup(t) {
-  const {raw, db} = respiteFixture();
+  const {raw, db, state} = respiteFixture();
   t.after(() => raw.close());
   raw.exec(`UPDATE caregiver SET segment_tags='["qa_test","exclude_reporting"]' WHERE id='owner'`);
   const env = {
@@ -21,8 +21,9 @@ async function setup(t) {
     PORTAL_RESPITE_TEST_ORIGIN: origin, PORTAL_RESPITE_TEST_CAREGIVER_ID: 'owner',
     PORTAL_RESPITE_TEST_STAFF_EMAIL: staffEmail,
   };
-  const ownerCookie = await cookie('owner');
-  const fixture = {raw, env};
+  const expiresAtMs = Date.now() + 60000;
+  const ownerCookie = await cookie('owner', expiresAtMs);
+  const fixture = {raw, env, state, expiresAtMs};
   fixture.send = async (suffix, { body, path = ownerRoute, from = origin, headers = {}, actor = staffEmail,
     verified = true, credential = ownerCookie, rawBody, method = body === undefined && rawBody === undefined ? 'GET' : 'POST' } = {}) => {
     const staff = path === staffRoute;
@@ -33,7 +34,7 @@ async function setup(t) {
     const request = new Request(from + path + suffix, {method, headers: header,
       ...(method === 'POST' ? {body: rawBody ?? JSON.stringify(body)} : {})});
     const data = {staffEmail: actor};
-    if (staff && verified) setVerifiedAccessStaffActor(data, actor);
+    if (staff && verified) setVerifiedAccessStaffActor(data, actor, expiresAtMs);
     const route = staff ? (method === 'POST' ? staffPost : staffGet) : (method === 'POST' ? onRequestPost : onRequestGet);
     const response = await route({request, env, data});
     assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -118,3 +119,54 @@ test('flag and preview origin gate the trial and all human Staff grants use the 
   f.raw.exec("UPDATE caregiver SET segment_tags='[\"qa_test\"]' WHERE id='owner'");
   assert.equal((await f.send('/session')).status, 403);
 });
+
+const dropTag = raw => raw.exec(`UPDATE caregiver SET segment_tags='["qa_test"]' WHERE id='owner'`);
+const expire = ({raw, expiresAtMs}) => raw.function('unixepoch', {varargs:true}, () => expiresAtMs / 1000);
+const counts = raw => ['respite_participant', 'respite_request', 'registration', 'respite_staff_eligibility', 'audit_log']
+  .map(table => raw.prepare(`SELECT count(*) n FROM ${table}`).get().n);
+
+for (const [path, label, change] of [
+  ['/request', 'fixture tag removal', f => dropTag(f.raw)],
+  ['/request', 'signed expiry', expire],
+  ['/participant', 'fixture tag removal', f => dropTag(f.raw)],
+  ['/participant', 'signed expiry', expire],
+  ['/participant', 'eligibility withdrawal', f => f.raw.exec("DELETE FROM caregiver_profile WHERE caregiver_id='owner'")],
+]) {
+  test(`owner ${path} batch refuses late ${label} without private or audit writes`, async t => {
+    const f = await setup(t);
+    const {value: session} = await f.send('/session');
+    const headers = {'X-Respite-Session': session.proof};
+    const {value: view} = await f.send('', {headers});
+    const body = path === '/request' ? pendingCommand() : {request_id: 'respite_participant_01', details: participantDetails};
+    headers['X-Respite-Acknowledgments'] = view.acknowledgment_proof;
+    const before = counts(f.raw);
+    let attempted = false;
+    f.state.beforeBatch = () => { attempted = true; change(f); };
+    const refused = await f.send(path, {headers, body});
+    assert.equal(attempted, true);
+    assert.equal(refused.status, 503);
+    assert.deepEqual(counts(f.raw), before);
+  });
+}
+
+for (const [revision, change] of [[0, f => dropTag(f.raw)], [1, expire]]) {
+  test(`Staff grant revision ${revision} refuses a late boundary loss without auditing a change`, async t => {
+    const f = await setup(t);
+    const {value: session} = await f.send('/session', {path: staffRoute});
+    const options = {path: staffRoute, headers: {'X-Respite-Session': session.proof}};
+    if (revision > 0) {
+      const created = await f.send('/eligibility', {...options, body: {caregiver_id: 'owner', revision: 0, enabled: true}});
+      assert.equal(created.status, 200);
+    }
+    const before = counts(f.raw);
+    let attempted = false;
+    f.state.beforeBatch = () => { attempted = true; change(f); };
+    const refused = await f.send('/eligibility', {...options, body: {caregiver_id: 'owner', revision, enabled: false}});
+    assert.equal(attempted, true);
+    assert.equal(refused.status, 503);
+    assert.deepEqual(counts(f.raw), before);
+    if (revision > 0) {
+      assert.deepEqual({...f.raw.prepare('SELECT revision,enabled FROM respite_staff_eligibility').get()}, {revision: 1, enabled: 1});
+    }
+  });
+}

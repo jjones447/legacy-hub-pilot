@@ -1,11 +1,19 @@
 // Server-owned preview/version fences; these are not credentials or human-intent proof.
 const PREFIX = 'access_staff:';
 const VERIFIED_ACCESS_STAFF = Symbol('verified-active-Access-staff');
+const VERIFIED_ACCESS_STAFF_EXPIRY = Symbol('verified-Access-staff-expiry');
 // Internal middleware seam. Plain JSON/body/context fields cannot manufacture proof.
-export function setVerifiedAccessStaffActor(data, actor) { data[VERIFIED_ACCESS_STAFF] = actor; }
+export function setVerifiedAccessStaffActor(data, actor, expiresAtMs) {
+  data[VERIFIED_ACCESS_STAFF] = actor;
+  data[VERIFIED_ACCESS_STAFF_EXPIRY] = expiresAtMs;
+}
 export function confirmationActor(data) {
   const actor = data?.[VERIFIED_ACCESS_STAFF];
   return typeof actor === 'string' && actor.includes('@') && !actor.startsWith('service:') ? actor : null;
+}
+export function verifiedAccessStaffExpiry(data) {
+  const expiresAtMs = data?.[VERIFIED_ACCESS_STAFF_EXPIRY];
+  return Number.isSafeInteger(expiresAtMs) ? expiresAtMs : null;
 }
 export const draftOwner = actor => actor ? PREFIX + actor : null;
 export const ownsDraft = (owner, actor) => Boolean(actor && owner === draftOwner(actor));

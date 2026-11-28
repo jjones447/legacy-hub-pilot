@@ -282,7 +282,8 @@ export async function onRequest(context) {
       try {
         const member = await getStaffMember(env.LEGACY_DB, payload.email);
         if (member?.status === 'active' && member.email === normalizeEmail(payload.email)) {
-          setVerifiedAccessStaffActor(context.data, normalizeEmail(payload.email));
+          setVerifiedAccessStaffActor(context.data, normalizeEmail(payload.email),
+            typeof payload.exp === 'number' ? payload.exp * 1000 : undefined);
         }
       } catch { /* Unknown staff cannot confirm; other existing console behavior remains. */ }
     }

@@ -1,4 +1,4 @@
-import { confirmationActor } from './agent-confirmation.mjs';
+import { confirmationActor, verifiedAccessStaffExpiry } from './agent-confirmation.mjs';
 import { matchesSupportSession, supportSessionProof } from './support-session-proof.mjs';
 import { readSupportRequestBody } from './portal-support-request-http.mjs';
 import { currentRespiteAckVersions, readRespiteAckVersions } from './respite-acknowledgments.mjs';
@@ -6,6 +6,7 @@ import { createRespiteParticipant } from './respite-participant-store.mjs';
 import { createPendingRespiteRequest, validatePendingRespiteCreate } from './respite-pending-store.mjs';
 import { respiteSchemaIsReady } from './respite-schema.mjs';
 import { setRespiteStaffEligibility } from './respite-staff-grant.mjs';
+import { respiteTrialFixtureIsActive } from './respite-trial-write.mjs';
 import { readOwnerRespiteEligibility, readOwnerRespiteView, readStaffPendingRespiteRequests } from './respite-views.mjs';
 
 const ownerPath = '/api/portal/respite';
@@ -28,15 +29,6 @@ export function isRespiteTestOrigin(url, env) {
     && /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+\.pages\.dev$/.test(url.origin)
     && typeof env.PORTAL_RESPITE_TEST_ORIGIN === 'string'
     && env.PORTAL_RESPITE_TEST_ORIGIN.split(',').includes(url.origin);
-}
-
-async function fixtureOwner(db, id) {
-  if (typeof id !== 'string' || !/^[-A-Za-z0-9_]{1,160}$/.test(id)) return false;
-  const row = await db.prepare(`SELECT id FROM caregiver WHERE id=? AND status='active'
-    AND (SELECT COUNT(DISTINCT value) FROM json_each(
-      CASE WHEN json_valid(segment_tags) AND json_type(segment_tags)='array' THEN segment_tags ELSE '[]' END
-    ) WHERE type='text' AND value IN ('qa_test','exclude_reporting'))=2`).bind(id).first();
-  return row?.id === id;
 }
 
 function acknowledgmentScope() {
@@ -74,23 +66,27 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
     const role = staff ? 'staff' : 'owner';
     const db = env.LEGACY_DB;
     const ownerId = env.PORTAL_RESPITE_TEST_CAREGIVER_ID;
-    let principal;
+    let principal, expiresAtMs;
     if (staff) {
       principal = confirmationActor(data);
-      if (!principal || principal !== env.PORTAL_RESPITE_TEST_STAFF_EMAIL) return error('forbidden', 403);
+      expiresAtMs = verifiedAccessStaffExpiry(data);
+      if (!principal || principal !== env.PORTAL_RESPITE_TEST_STAFF_EMAIL
+          || expiresAtMs === null || expiresAtMs <= Date.now()) return error('forbidden', 403);
       const member = await db.prepare(`SELECT email FROM staff_member WHERE email=?
         AND status='active' AND role IN ('staff','admin')`).bind(principal).first();
       if (member?.email !== principal) return error('forbidden', 403);
     } else {
-      principal = await readOwnerSession();
-      if (!principal) return error('unauthorized', 401);
+      const session = await readOwnerSession();
+      if (!session || !Number.isSafeInteger(session.expiresAtMs)
+          || session.expiresAtMs <= Date.now()) return error('unauthorized', 401);
+      ({ caregiverId: principal, expiresAtMs } = session);
       if (principal !== ownerId) return error('forbidden', 403);
     }
 
     if (path !== '/session' && !await matchesSupportSession(request, role, principal, sessionScope, sessionHeader)) {
       return error('session_changed', 403);
     }
-    if (!await fixtureOwner(db, ownerId)) return error('forbidden', 403);
+    if (!await respiteTrialFixtureIsActive(db, ownerId)) return error('forbidden', 403);
     if (!await respiteSchemaIsReady(db)) return error('unavailable', 503);
 
     if (path === '/session') {
@@ -108,7 +104,7 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
       }
       const body = await readSupportRequestBody(request);
       if (!body || body.caregiver_id !== ownerId) return error('invalid_command', 400);
-      return respond(await setRespiteStaffEligibility(db, principal, body));
+      return respond(await setRespiteStaffEligibility(db, principal, body, expiresAtMs));
     }
     if (path === '') {
       const view = await readOwnerRespiteView(db, ownerId);
@@ -120,7 +116,7 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
       const eligibility = await readOwnerRespiteEligibility(db, ownerId);
       if (!eligibility.ok) return respond(eligibility);
       if (!eligibility.visible) return error('forbidden', 403);
-      return respond(await createRespiteParticipant(db, ownerId, await readSupportRequestBody(request, 32768)), true);
+      return respond(await createRespiteParticipant(db, ownerId, await readSupportRequestBody(request, 32768), expiresAtMs), true);
     }
     const body = validatePendingRespiteCreate(await readSupportRequestBody(request));
     if (!body) return error('invalid_request', 400);
@@ -128,7 +124,7 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
       || !await matchesSupportSession(request, role, principal, acknowledgmentScope(), acknowledgmentHeader)) {
       return error('new_acknowledgment_required', 409);
     }
-    return respond(await createPendingRespiteRequest(db, ownerId, body), true);
+    return respond(await createPendingRespiteRequest(db, ownerId, body, expiresAtMs), true);
   } catch {
     return error('unavailable', 503);
   }
