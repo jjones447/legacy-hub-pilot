@@ -121,6 +121,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'respite-registration-gate.test.mjs',
   'respite-registration-update.test.mjs',
   'respite-confirm-store.test.mjs',
+  'saved-resource-schema.test.mjs',
   'sanctuary-our-approach.test.mjs',
   'restore-audit-integrity.test.mjs',
   'restore-count-report.test.mjs',
