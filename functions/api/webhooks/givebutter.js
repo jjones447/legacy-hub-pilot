@@ -120,10 +120,6 @@ export async function onRequestPost({ request, env }) {
       return json({ ok: false, error: 'missing event id' }, 400);
     }
 
-    let eventId;
-    try { eventId = givebutterEventTarget(body, env.GIVEBUTTER_EVENT_MAP_JSON); }
-    catch { return json({ ok: false, error: 'webhook_mapping_invalid' }, 503); }
-
     // Idempotency: same (source='givebutter', external_ref) -> no-op, return 200
     const dupReg = await env.LEGACY_DB
       .prepare(`SELECT id FROM registration WHERE source = 'givebutter' AND external_ref = ?`)
@@ -137,6 +133,10 @@ export async function onRequestPost({ request, env }) {
     if (dupReg || dupFollow) {
       return json({ ok: true, duplicate: true });
     }
+
+    let eventId;
+    try { eventId = givebutterEventTarget(body, env.GIVEBUTTER_EVENT_MAP_JSON); }
+    catch { return json({ ok: false, error: 'webhook_mapping_invalid' }, 503); }
 
     // Extract contact details
     const email = body.data?.contact?.email || body.data?.email || null;

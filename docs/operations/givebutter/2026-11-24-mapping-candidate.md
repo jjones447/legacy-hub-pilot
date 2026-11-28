@@ -8,9 +8,11 @@ inspection does not prove the mapping cause for each historical record.
 
 Candidate adds optional `GIVEBUTTER_EVENT_MAP_JSON`, with separate `event` and
 `campaign` maps from exact provider IDs to existing local IDs. It applies only to
-`ticket.created`. Both provider fields may agree; conflicting mappings fail503 before
-contact/follow-up writes. Malformed configuration also fails503. The target still must
-be a published local event. With no mapping configured, behavior is unchanged.
+`ticket.created`. Both provider fields may agree. Conflicting or malformed settings
+return 503 for a new ticket before writes. Completed deliveries still return the
+existing duplicate receipt. A target must be a published local event. Without a
+mapping, ticket lookup retains its existing behavior. With a mapping, only an
+explicit provider-to-local pair is considered.
 
 No actual mapping IDs have been configured or inferred. Configuration requires a
 verified provider ticket/campaign-to-local-event correspondence and existing published
@@ -19,8 +21,8 @@ write/audit and duplicate detection. Unknown/unpublished targets retain follow-u
 handling so requests are not silently discarded. Historical follow-ups are untouched;
 this does not replay, backfill, delete, or bulk-close them.
 
-Donation handling is unchanged. A donation is not attendance, and mapping alone will
-not eliminate the43 donation follow-ups. A separate explicit product decision is needed
+Donations continue to create donation follow-ups even if the ticket map is malformed
+or a provider ID happens to equal a local event ID. A separate product decision is needed
 on whether those notifications should remain actionable or use a non-queue ledger.
 Do not suppress them or classify payments as registrations to make the queue look empty.
 

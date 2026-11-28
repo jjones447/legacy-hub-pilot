@@ -1,5 +1,6 @@
 // Explicit provider-to-local IDs. No event creation, fuzzy title matching or URL inference.
 export function givebutterEventTarget(body, configured) {
+  if (body.event !== 'ticket.created') return null;
   const legacy = body.data?.event_id || body.data?.campaign_id || null;
   if (configured === undefined || configured === null || configured === '') return legacy;
   if (typeof configured !== 'string' || configured.length > 16384) throw Error('invalid_mapping');
@@ -12,8 +13,6 @@ export function givebutterEventTarget(body, configured) {
       if (!/^[A-Za-z0-9_-]{1,200}$/.test(key) || typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(value)) throw Error('invalid_mapping');
     }
   }
-  // A donation is not an event ticket. Keep existing donation handling unchanged.
-  if (body.event !== 'ticket.created') return legacy;
   const hits=[];
   for (const [group, field] of [['event','event_id'],['campaign','campaign_id']]) {
     const value=body.data?.[field];
@@ -21,5 +20,5 @@ export function givebutterEventTarget(body, configured) {
     if (Object.hasOwn(map[group] || {},String(value))) hits.push(map[group][String(value)]);
   }
   if (new Set(hits).size > 1) throw Error('ambiguous_mapping');
-  return hits[0] ?? legacy;
+  return hits[0] ?? null;
 }

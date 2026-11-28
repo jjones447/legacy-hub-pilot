@@ -372,6 +372,7 @@ test('explicit campaign mapping creates one local registration rather than fallb
  assert.equal(raw.prepare('SELECT count(*) n FROM followup').get().n,0);
  assert.equal(raw.prepare('SELECT event_id FROM registration').get().event_id,'ev_virtual_support_group');
  assert.equal((await(await mappedTicket({campaign_id:12345},mapping)).json()).duplicate,true);
+ assert.equal((await(await mappedTicket({campaign_id:12345},'{bad')).json()).duplicate,true);
  assert.equal(raw.prepare('SELECT count(*) n FROM registration').get().n,1);
 });
 test('conflicting provider mappings refuse before any contact or followup write',async()=>{
@@ -393,4 +394,27 @@ test('campaign ticket mapping does not turn an unrelated donation into event att
  const res=await postGiveButter({env,request:mockRequest('https://example.invalid/api/webhooks/givebutter','POST',body,{Signature:computeSignature(JSON.stringify(body),WEBHOOK_SECRET)})});
  assert.equal(res.status,200);assert.equal(raw.prepare('SELECT count(*) n FROM registration').get().n,0);
  assert.equal(raw.prepare('SELECT kind FROM followup').get().kind,'donation');
+});
+
+test('unmapped tickets fall back even when the provider ID equals a published local ID', async () => {
+  const mapping = JSON.stringify({ campaign: { other: 'ev_virtual_support_group' } });
+  const result = await mappedTicket({ event_id: 'ev_virtual_support_group' }, mapping);
+  assert.equal(result.status, 200);
+  assert.equal(raw.prepare('SELECT count(*) n FROM registration').get().n, 0);
+  assert.equal(raw.prepare('SELECT kind FROM followup').get().kind, 'gb_registration');
+});
+
+test('a malformed ticket map does not block or register a donation', async () => {
+  env.GIVEBUTTER_EVENT_MAP_JSON = '{bad';
+  const body = {
+    id: 'donation-with-malformed-ticket-map', event: 'donation',
+    data: { email: 'fixture@example.invalid', event_id: 'ev_virtual_support_group', amount: 5 },
+  };
+  const json = JSON.stringify(body);
+  const request = mockRequest('https://example.invalid/api/webhooks/givebutter', 'POST', body,
+    { Signature: computeSignature(json, WEBHOOK_SECRET) });
+  const result = await postGiveButter({ env, request });
+  assert.equal(result.status, 200);
+  assert.equal(raw.prepare('SELECT count(*) n FROM registration').get().n, 0);
+  assert.equal(raw.prepare('SELECT kind FROM followup').get().kind, 'donation');
 });
