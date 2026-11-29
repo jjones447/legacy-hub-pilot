@@ -2529,3 +2529,84 @@ document.addEventListener('click', function (e) {
     agentSend();
   }
 });
+
+async function mountHelpfulGuide() {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+  const page = window.location?.pathname?.replace(/\.html$/, '').replace(/\/$/, '') || '';
+  if (!['', '/index', '/resources', '/faq', '/events', '/programs-events', '/drop-in-respite', '/request-support'].includes(page)) return;
+  const footer = document.querySelector?.('footer');
+  if (!footer) return;
+  const endpoint = '/api/site-guide';
+  try {
+    const state = await fetch(endpoint, { credentials: 'omit', cache: 'no-store' });
+    if (!state.ok || (await state.json()).enabled !== true) return;
+  } catch { return; }
+
+  const element = (tag, text) => {
+    const result = document.createElement(tag);
+    if (text) result.textContent = text;
+    return result;
+  };
+  const guide = element('details');
+  guide.className = 'site-guide';
+  const form = element('form');
+  const label = element('label', 'Ask about Legacy programs, events or resources');
+  const input = element('input');
+  input.type = 'search';
+  input.required = true;
+  input.maxLength = 350;
+  input.autocomplete = 'off';
+  label.append(input);
+  const ask = element('button', 'Find an answer');
+  ask.type = 'submit';
+  ask.className = 'btn btn-primary';
+  const answer = element('p');
+  answer.className = 'site-guide-answer';
+  answer.setAttribute('role', 'status');
+  const sources = element('ul');
+  sources.setAttribute('aria-label', 'Sources');
+  sources.hidden = true;
+  form.append(label, ask);
+  guide.append(element('summary', 'Helpful Guide'),
+    element('p', 'For website information only. This guide does not provide medical or legal advice. Please leave out personal details.'),
+    form, answer, sources);
+  footer.before(guide);
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const question = input.value.trim();
+    if (!question || ask.disabled) return;
+    ask.disabled = true;
+    answer.textContent = 'Looking in the Legacy guide…';
+    sources.replaceChildren();
+    sources.hidden = true;
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', credentials: 'omit',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question }),
+      });
+      const data = await response.json();
+      if (!response.ok || data.ok !== true) {
+        answer.textContent = response.status === 429 ? 'The guide has reached a usage limit. Please try again later.'
+          : 'Helpful Guide is temporarily unavailable.';
+        return;
+      }
+      answer.textContent = typeof data.reply === 'string' ? data.reply : 'No answer was returned.';
+      for (const source of Array.isArray(data.sources) ? data.sources.slice(0, 4) : []) {
+        if (typeof source?.title !== 'string' || !/^\/[a-z-]+\.html(?:#[a-z-]+)?$/.test(source.url)) continue;
+        const item = element('li');
+        const link = element('a', source.title);
+        link.href = source.url;
+        item.append(link);
+        sources.append(item);
+      }
+      sources.hidden = !sources.childElementCount;
+    } catch {
+      answer.textContent = 'Helpful Guide could not connect. Please try again.';
+    } finally {
+      ask.disabled = false;
+    }
+  });
+}
+void mountHelpfulGuide();
