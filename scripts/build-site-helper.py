@@ -85,7 +85,7 @@ def public_pack():
             records.append({
                 "id": f"{page}-{index + 1}",
                 "title": title,
-                "url": f"/{page}.html" + (f"#{section}" if section != "main" else ""),
+                "url": f"/{page}.html" + (f"#{section}" if section not in {"main", "loginView"} else ""),
                 "keywords": keywords,
                 "text": line[:700],
             })
