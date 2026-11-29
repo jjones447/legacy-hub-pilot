@@ -21,3 +21,5 @@ jobs:
         run: pip install jinja2
       - name: Verify committed HTML matches templates
         run: python build.py --verify
+      - name: Verify the Site Helper knowledge packs
+        run: python scripts/build-site-helper.py --check

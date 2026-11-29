@@ -1487,3 +1487,18 @@ main ul.measure-620 { margin: 16px 0; padding-left: 24px; }
 .respite-details-list address { font-style: normal; font-weight: 600; }
 .respite-note { color: var(--ink-soft); margin-top: 8px; }
 .respite-steps { list-style: none; padding: 0; margin: 24px 0 0; }
+
+/* Helpful Guide is mounted only after the public endpoint confirms the feature flag. */
+.site-guide {
+  width: min(720px, calc(100% - 2rem));
+  margin: 1.5rem auto;
+  padding: 1rem;
+  border: 1px solid currentColor;
+  border-radius: .65rem;
+}
+.site-guide > summary { cursor: pointer; font-weight: 700; }
+.site-guide > p { margin-block: .75rem; }
+.site-guide form { display: grid; gap: .65rem; justify-items: start; }
+.site-guide label { display: grid; gap: .4rem; width: 100%; }
+.site-guide input { width: 100%; min-height: 2.75rem; padding: .55rem; font: inherit; }
+.site-guide-answer { white-space: pre-wrap; }
