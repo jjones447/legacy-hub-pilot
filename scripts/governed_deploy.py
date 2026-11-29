@@ -4,6 +4,7 @@
 import argparse
 from datetime import datetime, timedelta, timezone
 import hashlib
+from itertools import count
 import json
 import os
 from pathlib import Path
@@ -95,13 +96,53 @@ def on_main(sha, latest=False):
         require(github(f"compare/{sha}...{ref}")["status"] == "ahead", "Release SHA is outside main history")
 
 
+def require_pull_approval(pull):
+    number, author_id = pull["number"], pull["user"]["id"]
+    require(type(number) is int and number > 0 and type(author_id) is int, "Invalid merged pull request evidence")
+    head = matched(SHA, pull["head"]["sha"], "merged pull request head")
+    merged_at = utc(pull["merged_at"])
+    opinions = {}
+    for page in count(1):
+        reviews = github(f"pulls/{number}/reviews?per_page=100&page={page}")
+        require(isinstance(reviews, list), "Invalid pull request review evidence")
+        # GitHub returns reviews in chronological order. A comment does not
+        # replace the reviewer's last approval or request for changes.
+        for review in reviews:
+            user = review.get("user") or {}
+            reviewer_id = user.get("id")
+            if (type(reviewer_id) is int and reviewer_id != author_id and user.get("type") == "User"
+                    and review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}):
+                opinions[reviewer_id] = review
+        if len(reviews) < 100:
+            break
+
+    approved = False
+    for reviewer_id, review in opinions.items():
+        state = review["state"]
+        if review.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
+            continue
+        if state == "DISMISSED":
+            continue
+        if state == "APPROVED" and (review.get("commit_id") != head or utc(review["submitted_at"]) > merged_at):
+            continue
+        login = matched(re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}"), review["user"]["login"], "reviewer login")
+        role = github(f"collaborators/{login}/permission")
+        if role.get("permission") not in {"admin", "write"} or (role.get("user") or {}).get("id") != reviewer_id:
+            continue
+        require(state != "CHANGES_REQUESTED", "Merged pull request has an outstanding request for changes")
+        approved = True
+    require(approved, "Merged pull request needs an effective pre-merge approval of its exact head")
+
+
 def reviewed_main(sha, wait=False):
     on_main(sha, latest=wait)
     repo = setting("GITHUB_REPOSITORY")
     pulls = github(f"commits/{sha}/pulls?per_page=100")
-    require(any(p.get("merged_at") and p.get("merge_commit_sha") == sha and p["base"]["ref"] == "main"
-                and p["base"]["repo"]["full_name"] == repo for p in pulls),
+    matches = [p for p in pulls if p.get("merged_at") and p.get("merge_commit_sha") == sha
+               and p["base"]["ref"] == "main" and p["base"]["repo"]["full_name"] == repo]
+    require(len(matches) == 1,
             "Release SHA must be the result of a merged main pull request")
+    require_pull_approval(matches[0])
     for attempt in range(30 if wait else 1):
         runs = github(f"commits/{sha}/check-runs?filter=latest&per_page=100")["check_runs"]
         selected = {c["name"]: c for c in runs if c["name"] in CHECKS and c["head_sha"] == sha
@@ -178,9 +219,10 @@ def approval(comment_id, sha, test, artifact, plan):
             "Customer approval must be an exact, authorized comment after TEST acceptance")
 
 
-def branch_deployment(path, target):
+def branch_deployment(path, target, project=None):
     branch, environment = TARGETS[target]
-    project = cloudflare(path)
+    if project is None:
+        project = cloudflare(path)
     if environment == "production":
         selected = project.get("canonical_deployment")
         return deployment_by_id(path, selected["id"]) if selected else None
@@ -224,6 +266,19 @@ def confirmed_deployment(record, sha, branch, environment, database):
             and record.get("d1_databases", {}).get("LEGACY_DB", {}).get("id") == database,
             "Installed source, binding or deployment success could not be verified")
     return matched(UUID, record["id"], "deployment ID")
+
+
+def recheck_target(path, target, project, rollback, database, origin):
+    latest = cloudflare(path)
+    require(latest["id"] == project["id"] and latest["name"] == project["name"]
+            and latest["deployment_configs"] == project["deployment_configs"], "Pages project or configuration changed during preflight")
+    branch, environment = provider_binding(latest, target, database, origin)
+    installed = branch_deployment(path, target, latest) or {}
+    require(installed.get("id") == rollback and installed.get("environment") == environment
+            and installed.get("latest_stage", {}).get("status") == "success"
+            and installed.get("deployment_trigger", {}).get("metadata", {}).get("branch") == branch
+            and installed.get("d1_databases", {}).get("LEGACY_DB", {}).get("id") == database,
+            "Target alias or rollback deployment changed during preflight")
 
 
 def wrangler(args, cwd, token):
@@ -370,7 +425,7 @@ def deploy(args):
     project = cloudflare(path)
     require(project.get("name") == project_name, "Wrong Pages project")
     branch, environment = provider_binding(project, target, database, origin)
-    before = branch_deployment(path, target)
+    before = branch_deployment(path, target, project)
     rollback = matched(UUID, (before or {}).get("id"), "existing rollback deployment")
     require(before["latest_stage"]["status"] == "success", "Current rollback deployment is not successful")
     preview_db = project["deployment_configs"]["preview"]["d1_databases"]["LEGACY_DB"]["id"]
@@ -397,21 +452,19 @@ def deploy(args):
         result["migration_plan_sha256"] = object_hash(stable_json(plan))
         # Save recovery evidence before an operation whose result could be uncertain.
         args.receipt.write_bytes(stable_json(result))
-        require(cloudflare(path)["deployment_configs"] == project["deployment_configs"],
-                "Pages configuration changed during backup verification")
         require(confirmed_deployment(branch_deployment(path, "test"), sha, "customer-test", "preview", preview_db)
                 == test["deployment"], "Customer TEST changed during verification")
         approval(args.approval, sha, test, artifact, plan)
+        recheck_target(path, target, project, rollback, database, origin)
         apply_migrations(database, files)
     else:
         args.receipt.write_bytes(stable_json(result))
-    if target == "staging":
-        on_main(sha, latest=True)
-    require(cloudflare(path)["deployment_configs"] == project["deployment_configs"], "Pages configuration changed during preflight")
-    require((branch_deployment(path, target) or {}).get("id") == rollback, "Target alias changed during preflight")
     with tempfile.TemporaryDirectory() as tmp:
         assets = Path(tmp) / "dist"
         shutil.copytree(args.artifact / "assets", assets)
+        if target == "staging":
+            on_main(sha, latest=True)
+        recheck_target(path, target, project, rollback, database, origin)
         wrangler(["pages", "deploy", "dist", "--project-name", project_name, "--branch", branch,
                   "--commit-hash", sha, "--commit-dirty=false", "--no-bundle"], tmp, "LEGACY_CF_PAGES_TOKEN")
     result["deployment"] = confirmed_deployment(branch_deployment(path, target), sha, branch, environment, database)

@@ -13,9 +13,11 @@ import governed_deploy as gate
 
 SHA = "1" * 40
 OTHER = "2" * 40
+PULL_HEAD = "3" * 40
 PREVIEW = "11111111-1111-4111-8111-111111111111"
 PROD = "22222222-2222-4222-8222-222222222222"
 DEPLOY = "33333333-3333-4333-8333-333333333333"
+NEXT_DEPLOY = "44444444-4444-4444-8444-444444444444"
 STAMP = "2026-11-29T03:01:00Z"
 REPO = "some-org/some-project"
 NOW = datetime(2026, 11, 29, 14, tzinfo=timezone.utc)
@@ -26,17 +28,30 @@ def project():
         return {"d1_databases": {"LEGACY_DB": {"id": database}}, "compatibility_date": "2026-07-01",
                 "env_vars": {"ENVIRONMENT": {"value": environment}}}
     return {"source": None, "subdomain": "legacy-demo.pages.dev", "production_branch": "main",
-            "name": "legacy-demo", "domains": ["legacy.example.org"],
+            "id": "legacy-pages-id", "name": "legacy-demo", "domains": ["legacy.example.org"],
             "deployment_configs": {"preview": config(PREVIEW, "preview"), "production": config(PROD, "production")}}
+
+
+def merged_pull():
+    return {"number": 7, "merged_at": "2026-11-29T04:00:00Z", "merge_commit_sha": SHA,
+            "user": {"id": 10}, "head": {"sha": PULL_HEAD},
+            "base": {"ref": "main", "repo": {"full_name": REPO}}}
+
+
+def review(**overrides):
+    return {"commit_id": PULL_HEAD, "submitted_at": STAMP, "state": "APPROVED",
+            "author_association": "COLLABORATOR", "user": {"id": 20, "login": "reviewer", "type": "User"},
+            **overrides}
 
 
 class ReleaseContract(unittest.TestCase):
     def test_exact_main_ci_and_merged_pull(self):
         checks = [{"name": name, "head_sha": SHA, "app": {"slug": "github-actions"},
                    "status": "completed", "conclusion": "success"} for name in gate.CHECKS]
-        pull = {"merged_at": STAMP, "merge_commit_sha": SHA,
-                "base": {"ref": "main", "repo": {"full_name": REPO}}}
+        pull = merged_pull()
         evidence = {"git/ref/heads/main": {"object": {"sha": SHA}}, f"commits/{SHA}/pulls?per_page=100": [pull],
+                    "pulls/7/reviews?per_page=100&page=1": [review()],
+                    "collaborators/reviewer/permission": {"permission": "write", "user": {"id": 20}},
                     f"commits/{SHA}/check-runs?filter=latest&per_page=100": {"check_runs": checks}}
         with patch.dict("os.environ", {"GITHUB_REPOSITORY": REPO}), patch.object(gate, "github", side_effect=evidence.__getitem__):
             gate.reviewed_main(SHA)
@@ -50,6 +65,45 @@ class ReleaseContract(unittest.TestCase):
             pull["merged_at"] = None
             with self.assertRaisesRegex(gate.Refusal, "merged main pull request"):
                 gate.reviewed_main(SHA)
+
+    def test_merge_approval_must_be_current_independent_premerge_and_write_authorized(self):
+        evidence = {"collaborators/reviewer/permission": {"permission": "write", "user": {"id": 20}}}
+        path = "pulls/7/reviews?per_page=100&page=1"
+        refused = {
+            "missing": [],
+            "comment only": [review(state="COMMENTED")],
+            "old head": [review(commit_id=OTHER)],
+            "post-merge": [review(submitted_at="2026-11-29T05:00:00Z")],
+            "dismissed": [review(state="DISMISSED")],
+            "superseded": [review(), review(commit_id=OTHER)],
+            "self approval": [review(user={"id": 10, "login": "author", "type": "User"})],
+            "bot approval": [review(user={"id": 20, "login": "reviewer", "type": "Bot"})],
+        }
+        with patch.object(gate, "github", side_effect=evidence.__getitem__):
+            for scenario, reviews in refused.items():
+                with self.subTest(scenario=scenario):
+                    evidence[path] = reviews
+                    with self.assertRaisesRegex(gate.Refusal, "effective pre-merge approval"):
+                        gate.require_pull_approval(merged_pull())
+            evidence[path] = [review(), review(state="COMMENTED")]
+            gate.require_pull_approval(merged_pull())
+            evidence["collaborators/reviewer/permission"]["permission"] = "read"
+            with self.assertRaisesRegex(gate.Refusal, "effective pre-merge approval"):
+                gate.require_pull_approval(merged_pull())
+
+    def test_later_authorized_changes_request_on_next_page_blocks_approval(self):
+        blocker = review(state="CHANGES_REQUESTED", user={"id": 30, "login": "blocker", "type": "User"})
+        evidence = {
+            "pulls/7/reviews?per_page=100&page=1": [review()] + [review(state="COMMENTED")] * 99,
+            "pulls/7/reviews?per_page=100&page=2": [blocker],
+            "collaborators/reviewer/permission": {"permission": "admin", "user": {"id": 20}},
+            "collaborators/blocker/permission": {"permission": "write", "user": {"id": 30}},
+        }
+        with patch.object(gate, "github", side_effect=evidence.__getitem__):
+            with self.assertRaisesRegex(gate.Refusal, "outstanding request for changes"):
+                gate.require_pull_approval(merged_pull())
+            evidence["pulls/7/reviews?per_page=100&page=2"] = [{**blocker, "state": "DISMISSED"}]
+            gate.require_pull_approval(merged_pull())
 
     def test_only_successful_same_repo_originating_workflow(self):
         run = {"id": 20, "path": gate.STAGING_WORKFLOW, "event": "push", "head_branch": "main",
@@ -190,6 +244,81 @@ class ReleaseContract(unittest.TestCase):
             gate.backup_from_r2.assert_not_called()
             gate.apply_migrations.assert_not_called()
             gate.wrangler.assert_not_called()
+
+    def test_production_rechecks_rollback_and_binding_before_each_mutation(self):
+        def deployment(deployment_id, branch, environment, database):
+            return {"id": deployment_id, "environment": environment, "latest_stage": {"status": "success"},
+                    "deployment_trigger": {"metadata": {"commit_hash": SHA, "branch": branch}},
+                    "d1_databases": {"LEGACY_DB": {"id": database}}}
+
+        rollback = deployment(DEPLOY, "main", "production", PROD)
+        test = deployment(DEPLOY, "customer-test", "preview", PREVIEW)
+        stage = deployment(DEPLOY, "staging", "preview", PREVIEW)
+        environment = {"LEGACY_CF_PAGES_PROJECT": "legacy-demo", "LEGACY_D1_ID": PROD,
+                       "LEGACY_DEPLOY_ORIGIN": "https://legacy.example.org", "GITHUB_RUN_ID": "25",
+                       "LEGACY_D1_NAME": "legacy-prod"}
+        cases = {
+            "prior ID drifts before migration": ("alias", 2, []),
+            "prior binding drifts before migration": ("rollback binding", 2, []),
+            "project binding drifts before migration": ("project binding", 2, []),
+            "prior ID drifts after migration": ("alias", 3, ["migrations"]),
+            "project binding drifts after migration": ("project binding", 3, ["migrations"]),
+            "stable": (None, None, ["migrations", "upload"]),
+        }
+        for scenario, (drift, read_at, expected_writes) in cases.items():
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "assets").mkdir()
+                (root / "assets/profile.html").write_text("<h1>Profile</h1>")
+                args = SimpleNamespace(target="production", sha=SHA, artifact=root, receipt=root / "receipt.json",
+                                       stage_run="20", stage_receipt=None, test_run="21", test_receipt=None,
+                                       approval="22", migrations="[]")
+                mutations = []
+                project_reads = 0
+                production_reads = 0
+
+                def provider(path, token=None):
+                    nonlocal project_reads
+                    if path.endswith("/bookmark"):
+                        return {"bookmark": "synthetic"}
+                    if path.startswith("d1/database/"):
+                        return {"uuid": PROD, "name": "legacy-prod"}
+                    project_reads += 1
+                    result = project()
+                    if drift == "project binding" and project_reads == read_at:
+                        result["deployment_configs"]["production"]["d1_databases"]["LEGACY_DB"]["id"] = PREVIEW
+                    return result
+
+                def alias(path, target, snapshot=None):
+                    nonlocal production_reads
+                    if target == "test":
+                        return test
+                    production_reads += 1
+                    if production_reads == read_at and drift == "alias":
+                        return {**rollback, "id": NEXT_DEPLOY}
+                    if production_reads == read_at and drift == "rollback binding":
+                        return deployment(DEPLOY, "main", "production", PREVIEW)
+                    if mutations == ["migrations", "upload"]:
+                        return deployment(NEXT_DEPLOY, "main", "production", PROD)
+                    return rollback
+
+                with patch.dict("os.environ", environment), patch.multiple(
+                    gate, verified_artifact=Mock(return_value="a" * 64), reviewed_main=Mock(),
+                    cloudflare=Mock(side_effect=provider), branch_deployment=Mock(side_effect=alias),
+                    verified_run=Mock(), verified_receipt=Mock(return_value={"deployment": DEPLOY}),
+                    deployment_by_id=Mock(return_value=stage), approval=Mock(), backup_from_r2=Mock(return_value="b" * 64),
+                    migration_plan=Mock(return_value=([], {"0022_add_note.sql": b"synthetic"})),
+                    apply_migrations=Mock(side_effect=lambda *_: mutations.append("migrations")),
+                    wrangler=Mock(side_effect=lambda *_: mutations.append("upload")), smoke=Mock(),
+                ):
+                    if drift:
+                        with self.assertRaisesRegex(gate.Refusal, "changed during preflight"):
+                            gate.deploy(args)
+                    else:
+                        with patch("builtins.print"):
+                            gate.deploy(args)
+                        self.assertEqual(json.loads(args.receipt.read_bytes())["deployment"], NEXT_DEPLOY)
+                    self.assertEqual(mutations, expected_writes)
 
 
 if __name__ == "__main__":
