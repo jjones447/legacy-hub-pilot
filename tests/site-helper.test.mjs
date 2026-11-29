@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { JSDOM } from 'jsdom';
 import { onRequestGet as readStaff, onRequestPost as askStaff } from '../functions/api/agent/[[path]].js';
 import { setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
 import publicPack from '../functions/_lib/site-helper-public-pack.mjs';
@@ -48,9 +49,38 @@ function guideRequest(question, { ip = '192.0.2.10', requestOrigin = origin, raw
 test('public portal citations use the signed-out sign-in section', () => {
   const portal = publicPack.filter(source => source.id.startsWith('portal-'));
   assert.ok(portal.some(source => source.text.includes('sign-in link')));
-  assert.ok(portal.every(source => source.url === '/portal.html#loginView'));
+  assert.ok(portal.every(source => source.url === '/portal.html'));
   for (const source of portal) {
     assert.doesNotMatch(source.text, /SAMPLE DATA|SAMPLE \/ TEST|Respite Registration|My Profile & Intake/i);
+  }
+});
+
+test('public and Staff answers render a clickable portal sign-in citation', async t => {
+  const source = publicPack.find(item => item.id === 'portal-1');
+  const dom = new JSDOM('<footer></footer>', { url: origin + '/faq', runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const { window } = dom;
+  const { document } = window;
+  window.fetch = async () => ({ ok: true, json: async () => ({
+    enabled: true, ok: true, reply: 'Open the portal to sign in.', sources: [source],
+  }) });
+
+  const app = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
+  const mount = app.slice(app.indexOf('async function mountHelpfulGuide()'), app.indexOf('void mountHelpfulGuide();'));
+  await window.eval(mount + '\nmountHelpfulGuide()');
+  document.querySelector('.site-guide input').value = 'How do I sign in?';
+  document.querySelector('.site-guide form').dispatchEvent(new window.Event('submit', { cancelable: true }));
+  await new Promise(resolve => setImmediate(resolve));
+
+  const staffJs = readFileSync(new URL('../staff.js', import.meta.url), 'utf8');
+  const send = staffJs.slice(staffJs.indexOf('let agentConversation ='), staffJs.indexOf('window.agentSend ='));
+  const chat = document.createElement('div');
+  const sendAnswer = window.eval('let agentWebJobPending = false;\n' + send + '\nsendAgentConversation');
+  await sendAnswer('How do I sign in?', chat);
+  for (const region of [document.querySelector('.site-guide'), chat]) {
+    const link = region.querySelector('[aria-label="Sources"] a');
+    assert.equal(link?.href, origin + '/portal.html');
+    assert.equal(link.textContent, source.title);
   }
 });
 
