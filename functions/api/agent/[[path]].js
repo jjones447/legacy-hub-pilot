@@ -10,10 +10,8 @@ import { internalError } from '../../_lib/errors.js';
 import { _resetContentCache, findDisallowedHtml, buildContentPreviewInfo, renderProtectedDraftPreviewPage } from '../../_content.mjs';
 import { onRequestPost as postTranscribe } from './transcribe.js';
 import { confirmationActor, draftOwner, ownsDraft, confirmationBinding, confirmationAudit, matchesPersistedPreview } from '../../_lib/agent-confirmation.mjs';
-import { enabled as webJobsEnabled } from '../../_lib/assistant-web-jobs.mjs';
-import { freeAiUnavailable } from '../../_lib/free-ai.mjs';
+import { createWebJob, enabled as webJobsEnabled } from '../../_lib/assistant-web-jobs.mjs';
 import { converse } from './_conversation.mjs';
-import { localDraftProposal } from './_local-draft.mjs';
 import { readBoundedJson } from '../../_lib/site-helper-knowledge.mjs';
 import { staffContext, staffGuide } from '../../_lib/site-helper-staff.mjs';
 
@@ -162,29 +160,17 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
       const { status, body } = await readBoundedJson(request, 24000);
       if (status === 413) return json({ ok: false, error: 'Conversation request too large' }, status);
       if (status !== 200) return json({ ok: false, error: 'Invalid conversation request' }, status);
-      const result = await converse({ body, loadSources: message => staffContext(message, () => env.LEGACY_DB) });
-      return Response.json({ ok: result.status === 200, ...(result.reply ? { reply: result.reply } : { error: result.error }),
-        ...(result.sources ? { sources: result.sources } : {}) }, {
-        status: result.status, headers: { 'Cache-Control': 'no-store' },
-      });
+      const result = await converse({ body, ai: env.AI, model: env.AGENT_MODEL || undefined,
+        gatewayUrl: env.EMP_LLM_GATEWAY_URL, gatewayKey: env.EMP_LLM_GATEWAY_KEY, backend: env.AGENT_MAPPER_BACKEND,
+        loadSources: message => staffContext(message, env.LEGACY_DB) });
+      const response = json({ ok: result.status === 200, ...(result.reply ? { reply: result.reply } : { error: result.error }),
+        ...(result.sources ? { sources: result.sources } : {}) }, result.status);
+      response.headers.set('Cache-Control', 'no-store');
+      return response;
     }
 
-    const draft = ['/api/agent/draft', '/api/agent/change/draft'].includes(url.pathname);
-    const localDraft = draft && request.headers?.get('X-Legacy-Draft-Mode') === 'local';
-    let localBody;
-    let localProposal;
-    if (localDraft) {
-      if (!confirmationActor(data)) return json({ ok: false, error: 'verified staff draft required' }, 403);
-      const { status, body } = await readBoundedJson(request, 26000);
-      if (status !== 200) return json({ ok: false, error: 'Invalid or oversized local draft request' }, status);
-      localBody = body;
-      localProposal = localDraftProposal(body, url.pathname === '/api/agent/change/draft');
-      if (!localProposal) {
-        return json({ ok: false, error: 'Select a target and enter the exact change as a JSON object.' }, 400);
-      }
-    } else if (draft && webJobsEnabled(env)) {
-      // A request that would start an external job has performed no work.
-      return freeAiUnavailable({ terminal_refused: true });
+    if (webJobsEnabled(env) && ['/api/agent/draft','/api/agent/change/draft'].includes(url.pathname)) {
+      return createWebJob({ request, env, data });
     }
 
     if (pathSegments[2] === 'transcribe') {
@@ -198,12 +184,9 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
         return json({ ok: false, error: 'invalid action' }, 404);
       }
 
-      const body = localBody ?? await request.json().catch(() => ({}));
+      const body = await request.json().catch(() => ({}));
 
       if (subaction === 'draft') {
-        // Only trusted server contexts can supply an already-produced proposal.
-        const backend = localDraft ? () => localProposal : env.AGENT_MAPPER_BACKEND;
-        if (typeof backend !== 'function') return freeAiUnavailable();
         if (!body.area || !body.target_id || !body.request) {
           return json({ ok: false, error: 'area, target_id, and request are required' }, 400);
         }
@@ -249,12 +232,22 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
           }
         }
 
+        const backend = env.AGENT_MAPPER_BACKEND || null;
+        const gatewayUrl = env.EMP_LLM_GATEWAY_URL || null;
+        const gatewayKey = env.EMP_LLM_GATEWAY_KEY || null;
+        const ai = env.AI || null;
+        const model = env.AGENT_MODEL || undefined;
+
         const mapRes = await mapRequestToWorkflowChange({
           area: body.area,
           target_id: body.target_id,
           request: body.request,
           current: currentRecord,
           backend,
+          gatewayUrl,
+          gatewayKey,
+          ai,
+          model,
           role: body.role || 'bulk',
           sensitivity: body.sensitivity || 'low'
         });
@@ -560,11 +553,9 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
       return json({ ok: false, error: 'invalid action' }, 404);
     }
 
-    const body = localBody ?? await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => ({}));
 
     if (action === 'draft') {
-      const backend = localDraft ? () => localProposal : env.AGENT_MAPPER_BACKEND;
-      if (typeof backend !== 'function') return freeAiUnavailable();
       if (!body.request || typeof body.request !== 'string' || !body.request.trim()) {
         return json({ ok: false, error: 'request and type_id are required' }, 400);
       }
@@ -630,26 +621,29 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
         if (!item) {
           return json({ ok: false, error: `content item ${resolvedTargetId} not found` }, 404);
         }
-        if (localDraft && item.status !== 'published') {
-          return json({ ok: false, error: 'Select a published content item to draft a change.' }, 409);
-        }
         currentData = JSON.parse(item.data);
         currentItem = item;
       }
 
-      if (localDraft && resolvedTypeId === 'page_section' && resolvedTargetId.startsWith('ps_')
-          && currentData?.section_key && currentData.section_key !== resolvedTargetId.slice(3)) {
-        return json({ ok: false, error: 'Published content section identity does not match its target.' }, 409);
-      }
       if (resolvedTypeId === 'page_section' && currentData && !currentData.section_key && resolvedTargetId?.startsWith('ps_')) {
         currentData = { section_key: resolvedTargetId.slice(3), ...currentData };
       }
+
+      const backend = env.AGENT_MAPPER_BACKEND || null;
+      const gatewayUrl = env.EMP_LLM_GATEWAY_URL || null;
+      const gatewayKey = env.EMP_LLM_GATEWAY_KEY || null;
+      const ai = env.AI || null;
+      const model = env.AGENT_MODEL || undefined;
 
       const res = await mapRequestToChange({
         request: body.request,
         contentType,
         current: currentData,
         backend,
+        gatewayUrl,
+        gatewayKey,
+        ai,
+        model,
         role: body.role || 'bulk',
         sensitivity: body.sensitivity || 'low'
       });
@@ -665,8 +659,7 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
       const jsonSchema = typeof contentType.json_schema === 'string'
         ? JSON.parse(contentType.json_schema)
         : contentType.json_schema;
-      const completeData = localDraft ? { ...currentData, ...res.change } : res.change;
-      const validationErr = validateProposal(res.change, jsonSchema, completeData);
+      const validationErr = validateProposal(res.change, jsonSchema);
       if (validationErr) {
         return json({ ok: false, refusal: `Proposed change fails schema validation: ${validationErr}` });
       }
@@ -844,7 +837,7 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
   }
 }
 
-function validateProposal(change, schema, completeData = change) {
+function validateProposal(change, schema) {
   if (!change || typeof change !== 'object') return 'data must be an object';
 
   if (Array.isArray(schema.oneOf)) {
@@ -862,7 +855,7 @@ function validateProposal(change, schema, completeData = change) {
 
     if (branch.required) {
       for (const req of branch.required) {
-        if (!(req in completeData) || completeData[req] === undefined || completeData[req] === null) {
+        if (!(req in change) || change[req] === undefined || change[req] === null) {
           return `missing required property: ${req}`;
         }
       }
@@ -911,8 +904,7 @@ function validateProposal(change, schema, completeData = change) {
     return null;
   }
 
-  return validateJsonSchema(completeData, { required: schema.required })
-    || validateJsonSchema(change, { ...schema, required: [] });
+  return validateJsonSchema(change, schema);
 }
 
 function json(obj, status = 200) {

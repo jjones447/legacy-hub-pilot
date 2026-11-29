@@ -9,10 +9,10 @@ export function staffGuide(id) {
   return staffSources.find(record => record.id === id) || null;
 }
 
-export async function staffContext(message, getDb) {
+export async function staffContext(message, db) {
   const sources = retrieve(message, [...staffSources, ...publicSources]);
   if (asksForEvents(message)) {
-    const text = await upcomingEvents(getDb());
+    const text = await upcomingEvents(db);
     sources.unshift({
       title: 'Events', url: '/events.html',
       text: text ?? 'Current event listings could not be read. Refer the reader to the Events page.',

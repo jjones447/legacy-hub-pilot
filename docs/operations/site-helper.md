@@ -13,7 +13,7 @@
 
 Render committed public pages with `python3 build.py`. Review the allowlisted page sections in `scripts/build-site-helper.py` and the public-safe Staff task excerpts in `docs/staff-guides/site-helper.md`. Run `python3 scripts/build-site-helper.py` and inspect the two generated modules. CI checks both packs with `python3 scripts/build-site-helper.py --check`. The public pack contains static authored copy. Live overlay edits require a reviewed source refresh to appear in the pack. Upcoming events use only current published event titles and dates.
 
-Staff chat uses the existing verified active Access actor. It returns up to four matched excerpts with server-selected links and makes zero provider calls. Staff guide links must challenge anonymous visitors. Keep caregiver data, internal policies, credentials and unsanitized private manuals outside this public Git source. Test an unsupported policy question and confirm the assistant directs the user to verify it. Check Guided modification separately. Select an item, submit an exact structured change and confirm only its matching preview. Verify unstructured drafts, ASR and new external jobs refuse. See the [free-only boundary](../free-only-ai.md).
+Staff chat uses the existing verified active Access actor and inference routing. It gets at most four relevant excerpts and displays server-selected links. Staff guide links must challenge anonymous visitors. Keep caregiver data, internal policies, credentials and unsanitized private manuals outside this public Git source. Test an unsupported policy question and confirm the assistant directs the user to verify it. Check Guided modification separately using the existing preview and confirmation procedure.
 
 ## Qualify and disable the public guide
 

@@ -12,4 +12,4 @@ Use Wellness grants in the Staff Console to review applications and track decisi
 
 ## Use Guided modification
 
-Conversation mode answers questions from the Legacy website and Staff guides. To request a draft, turn on Guided modification, choose the area, select the record or content section and enter the exact changes in the JSON format shown. Review the changes and their target before confirming. Leave the toggle off when you only want guidance.
+Conversation mode is for questions and planning. To request a draft, turn on Guided modification, choose the area and select the record or content section. Review the proposed changes and their target before confirming. Leave the toggle off when you only want guidance.
