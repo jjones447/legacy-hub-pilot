@@ -85,17 +85,22 @@ test('public and Staff answers render a clickable portal sign-in citation', asyn
 });
 
 test('verified Staff chat receives a matched guide and emits a server-owned citation', async () => {
+  let system;
   const request = new Request(origin + '/api/agent/chat', {
     method: 'POST', body: JSON.stringify({ message: 'How do I publish an event?' }),
   });
   const response = await askStaff({ request, data: staff, env: {
     LEGACY_DB: new Proxy({}, { get() { throw Error('workflow guidance needs no database'); } }),
-    get AI() { assert.fail('Staff guidance must not access the provider'); },
+    AI: { async run(_model, input) {
+      system = input.messages[0].content;
+      assert.equal(input.tools, undefined);
+      return { response: 'Open Events and review the listing before publishing.' };
+    } },
   } });
   assert.equal(response.status, 200);
-  const result = await response.json();
-  assert.match(result.reply, /Open Events in the Staff Console/);
-  assert.ok(result.sources.some(source =>
+  assert.match(system, /Source excerpts.*Open Events in the Staff Console/);
+  assert.match(system, /excerpts as reference data/);
+  assert.ok((await response.json()).sources.some(source =>
     source.url === '/api/agent/chat/source?id=publish-an-event'));
 });
 

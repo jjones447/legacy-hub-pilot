@@ -1,13 +1,5 @@
 # Staff chat source correction
 
-## Free-only inference boundary
-
-The [free-only boundary](free-only-ai.md) blocks provider-backed HTTP
-inference. Staff chat returns local citations, and Guided modification accepts
-exact structured changes for a selected target. Staff can also use manual
-controls and already-produced proposals. The provider descriptions below
-record historical implementations and tests.
-
 ## Conversation and explicit guided modification — October 30
 
 [pc2-codex-41] Jacob's actual `You there?` feedback exposed that the old
