@@ -16,7 +16,7 @@ PUBLIC_PAGES = (
     ("resources", "Resource Hub", "main", "resources caregiver tools education guide"),
     ("request-support", "Request Support", "main", "request support help contact referral"),
     ("events", "Events", "main", "upcoming events classes calendar schedule"),
-    ("portal", "Caregiver Portal", "main", "portal log in sign in account"),
+    ("portal", "Caregiver Portal", "loginView", "portal log in sign in account"),
 )
 IGNORED = {"script", "style", "form", "dialog", "svg"}
 BLOCKS = {"p", "li", "h1", "h2", "h3", "summary", "dd"}
