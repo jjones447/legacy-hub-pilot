@@ -23,6 +23,7 @@ DEPLOY = "33333333-3333-4333-8333-333333333333"
 NEXT_DEPLOY = "44444444-4444-4444-8444-444444444444"
 STAGING_ALIAS = "https://staging.legacy-hub-5qo.pages.dev"
 STAGING_ORIGIN = "https://staging.caregiversanctuary.org"
+PRODUCTION_ORIGIN = "https://caregiversanctuary.org"
 STAMP = "2026-11-29T03:01:00Z"
 REPO = "some-org/some-project"
 NOW = datetime(2026, 11, 29, 14, tzinfo=timezone.utc)
@@ -34,7 +35,7 @@ def project():
                 "env_vars": {"ENVIRONMENT": {"value": environment}}}
     return {"source": None, "subdomain": "legacy-demo.pages.dev", "production_branch": "main",
             "id": "legacy-pages-id", "name": "legacy-demo",
-            "domains": ["legacy.example.org", "staging.legacy.example.org"],
+            "domains": ["caregiversanctuary.org", "staging.caregiversanctuary.org"],
             "deployment_configs": {"preview": config(PREVIEW, "preview"), "production": config(PROD, "production")}}
 
 
@@ -176,20 +177,18 @@ class ReleaseContract(unittest.TestCase):
 
     def test_environment_alias_and_database_match(self):
         p = project()
-        self.assertEqual(("staging", "preview"), gate.provider_binding(p, "staging", PREVIEW,
-                                                                       "https://staging.legacy.example.org"))
+        self.assertEqual(("staging", "preview"), gate.provider_binding(p, "staging", PREVIEW, STAGING_ORIGIN))
         self.assertEqual(("customer-test", "preview"), gate.provider_binding(p, "test", PREVIEW,
                                                                             "https://customer-test.legacy-demo.pages.dev"))
-        self.assertEqual(("main", "production"), gate.provider_binding(p, "production", PROD,
-                                                                      "https://legacy.example.org"))
-        for target, db, origin in [("production", PREVIEW, "https://legacy.example.org"),
+        self.assertEqual(("main", "production"), gate.provider_binding(p, "production", PROD, PRODUCTION_ORIGIN))
+        for target, db, origin in [("production", PREVIEW, PRODUCTION_ORIGIN),
                                    ("test", PREVIEW, "https://staging.legacy-demo.pages.dev"),
                                    ("staging", PREVIEW, "https://attacker.example.org")]:
             with self.subTest(target=target), self.assertRaises(gate.Refusal):
                 gate.provider_binding(p, target, db, origin)
         p["deployment_configs"]["preview"]["d1_databases"]["LEGACY_DB"]["id"] = PROD
         with self.assertRaisesRegex(gate.Refusal, "distinct"):
-            gate.provider_binding(p, "production", PROD, "https://legacy.example.org")
+            gate.provider_binding(p, "production", PROD, PRODUCTION_ORIGIN)
 
     def test_real_staging_origin_requires_active_custom_domain_and_proxied_exact_branch(self):
         host = "staging.caregiversanctuary.org"
@@ -211,7 +210,7 @@ class ReleaseContract(unittest.TestCase):
                             {**record, "content": "customer-test.legacy-hub-5qo.pages.dev"},
                             {**record, "proxied": False}):
                 with self.subTest(record=invalid), self.assertRaisesRegex(gate.Refusal, "exact preview branch"):
-                    dns.return_value = [invalid]
+                    dns.return_value = invalid
                     gate.verified_staging_alias(path, p, STAGING_ORIGIN)
             pages.return_value = {"name": host, "status": "pending"}
             with self.assertRaisesRegex(gate.Refusal, "not active"):
@@ -375,7 +374,7 @@ class ReleaseContract(unittest.TestCase):
                                approval="22", migrations="[]")
         args.artifact.__truediv__ = Mock(return_value=Mock(is_file=Mock(return_value=True)))
         environment = {"LEGACY_CF_PAGES_PROJECT": "legacy-demo", "LEGACY_D1_ID": PROD,
-                       "LEGACY_DEPLOY_ORIGIN": "https://legacy.example.org", "GITHUB_RUN_ID": "25"}
+                       "LEGACY_DEPLOY_ORIGIN": PRODUCTION_ORIGIN, "GITHUB_RUN_ID": "25"}
         with patch.dict("os.environ", environment), patch.multiple(gate, verified_artifact=Mock(return_value="a" * 64),
                 reviewed_main=Mock(), cloudflare=Mock(return_value=p), branch_deployment=Mock(return_value=installed),
                 verified_run=Mock(), verified_receipt=Mock(return_value={"deployment": DEPLOY}),
@@ -388,6 +387,28 @@ class ReleaseContract(unittest.TestCase):
             gate.apply_migrations.assert_not_called()
             gate.wrangler.assert_not_called()
 
+    def test_registered_staging_origin_is_refused_before_production_migration_or_upload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "assets").mkdir()
+            (root / "assets/profile.html").write_text("<h1>Profile</h1>")
+            args = SimpleNamespace(target="production", sha=SHA, artifact=root, receipt=root / "receipt.json")
+            environment = {"LEGACY_CF_PAGES_PROJECT": "legacy-demo", "LEGACY_D1_ID": PROD,
+                           "LEGACY_DEPLOY_ORIGIN": STAGING_ORIGIN}
+            with patch.dict("os.environ", environment), patch.multiple(
+                gate, verified_artifact=Mock(return_value="a" * 64), reviewed_main=Mock(),
+                cloudflare=Mock(return_value=project()), branch_deployment=Mock(), backup_from_r2=Mock(),
+                apply_migrations=Mock(), wrangler=Mock(), smoke=Mock(),
+            ):
+                with self.assertRaisesRegex(gate.Refusal, "Production smoke origin must match the canonical site"):
+                    gate.deploy(args)
+                gate.branch_deployment.assert_not_called()
+                gate.backup_from_r2.assert_not_called()
+                gate.apply_migrations.assert_not_called()
+                gate.wrangler.assert_not_called()
+                gate.smoke.assert_not_called()
+                self.assertFalse(args.receipt.exists())
+
     def test_production_rechecks_rollback_and_binding_before_each_mutation(self):
         def deployment(deployment_id, branch, environment, database):
             return {"id": deployment_id, "environment": environment, "latest_stage": {"status": "success"},
@@ -398,7 +419,7 @@ class ReleaseContract(unittest.TestCase):
         test = deployment(DEPLOY, "customer-test", "preview", PREVIEW)
         stage = deployment(DEPLOY, "staging", "preview", PREVIEW)
         environment = {"LEGACY_CF_PAGES_PROJECT": "legacy-demo", "LEGACY_D1_ID": PROD,
-                       "LEGACY_DEPLOY_ORIGIN": "https://legacy.example.org", "GITHUB_RUN_ID": "25",
+                       "LEGACY_DEPLOY_ORIGIN": PRODUCTION_ORIGIN, "GITHUB_RUN_ID": "25",
                        "LEGACY_D1_NAME": "legacy-prod"}
         cases = {
             "prior ID drifts before migration": ("alias", 2, []),

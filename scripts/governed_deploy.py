@@ -29,6 +29,7 @@ STAGING_WORKFLOW = ".github/workflows/legacy-staging.yml"
 PROMOTION_WORKFLOW = ".github/workflows/legacy-promote.yml"
 TARGETS = {"staging": ("staging", "preview"), "test": ("customer-test", "preview"),
            "production": ("main", "production")}
+PRODUCTION_ORIGIN = "https://caregiversanctuary.org"
 WRANGLER = Path(__file__).resolve().parents[1] / "node_modules/wrangler/bin/wrangler.js"
 
 
@@ -284,6 +285,8 @@ def provider_binding(project, target, database, origin):
     if target == "test":
         require(host == f"{branch}.{domain}", "Origin does not match the customer TEST Pages alias")
     else:
+        if target == "production":
+            require(origin == PRODUCTION_ORIGIN, "Production smoke origin must match the canonical site")
         require(not host.endswith(".pages.dev") and host in project.get("domains", []),
                 "Origin does not match a registered Pages custom domain")
     return branch, environment
