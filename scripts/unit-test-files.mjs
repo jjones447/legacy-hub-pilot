@@ -20,6 +20,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'web-job-ui.test.mjs',
   'agent-confirmation-binding.test.mjs',
   'governed-agent-tools.test.mjs',
+  'governed-deploy.test.mjs',
   'payment-concurrent-routing.test.mjs',
   'actor-service-token.test.mjs',
   'agent-data-changes-d7.test.mjs',

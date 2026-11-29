@@ -1,0 +1,147 @@
+name: Legacy promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Legacy environment
+        type: choice
+        options: [test, production]
+        required: true
+      release_sha:
+        description: Full 40-character merged main commit
+        type: string
+        required: true
+      staging_run:
+        description: Successful staging workflow run ID
+        type: string
+        required: true
+      test_run:
+        description: Successful TEST workflow run ID (production only)
+        type: string
+      approval_comment:
+        description: Exact customer approval comment ID (production only)
+        type: string
+      migrations:
+        description: JSON array of approved name and sha256 entries (production only)
+        type: string
+        default: "[]"
+
+permissions: {}
+
+jobs:
+  promote:
+    if: ${{
+      github.ref == 'refs/heads/main' && vars.LEGACY_DEPLOY_ENABLED == 'true' &&
+      (inputs.target == 'test' ||
+        (inputs.target == 'production' && vars.LEGACY_PRODUCTION_PROMOTION == 'true' &&
+         inputs.test_run != '' && inputs.approval_comment != ''))
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: ${{ inputs.target == 'production' && 'production' || 'test' }}
+    concurrency:
+      group: legacy-pages-release
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
+    env:
+      RELEASE_SHA: ${{ inputs.release_sha }}
+      STAGING_RUN: ${{ inputs.staging_run }}
+      TEST_RUN: ${{ inputs.test_run }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Verify release and workflow provenance before downloading
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -eu
+          python scripts/governed_deploy.py check "$RELEASE_SHA"
+          python scripts/governed_deploy.py verify-run staging "$STAGING_RUN" --sha "$RELEASE_SHA"
+          if [ "$TARGET" = production ]; then
+            python scripts/governed_deploy.py verify-run test "$TEST_RUN"
+          fi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: legacy-release
+          path: ${{ runner.temp }}/legacy-release
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.staging_run }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: legacy-staging-receipt
+          path: ${{ runner.temp }}/legacy-stage-evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.staging_run }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: inputs.target == 'production'
+        with:
+          name: legacy-test-receipt
+          path: ${{ runner.temp }}/legacy-test-evidence
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.test_run }}
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Promote the staged artifact to customer TEST and smoke
+        if: inputs.target == 'test'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.LEGACY_CF_ACCOUNT_ID }}
+          LEGACY_CF_PAGES_PROJECT: ${{ vars.LEGACY_CF_PAGES_PROJECT }}
+          LEGACY_DEPLOY_ORIGIN: ${{ vars.LEGACY_DEPLOY_ORIGIN }}
+          LEGACY_D1_ID: ${{ vars.LEGACY_D1_ID }}
+          LEGACY_CF_PAGES_TOKEN: ${{ secrets.LEGACY_CF_PAGES_TOKEN }}
+        run: |
+          python scripts/governed_deploy.py deploy test "$RELEASE_SHA" \
+            "$RUNNER_TEMP/legacy-release" "$RUNNER_TEMP/test-receipt.json" \
+            --stage-run "$STAGING_RUN" --stage-receipt "$RUNNER_TEMP/legacy-stage-evidence/staging-receipt.json"
+      - name: Verify approval, backup and D1 plan before production promotion
+        if: inputs.target == 'production'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.LEGACY_CF_ACCOUNT_ID }}
+          LEGACY_CF_PAGES_PROJECT: ${{ vars.LEGACY_CF_PAGES_PROJECT }}
+          LEGACY_DEPLOY_ORIGIN: ${{ vars.LEGACY_DEPLOY_ORIGIN }}
+          LEGACY_D1_ID: ${{ vars.LEGACY_D1_ID }}
+          LEGACY_D1_NAME: ${{ vars.LEGACY_D1_NAME }}
+          LEGACY_BACKUP_BUCKET: ${{ vars.LEGACY_BACKUP_BUCKET }}
+          LEGACY_PROD_APPROVER: ${{ vars.LEGACY_PROD_APPROVER }}
+          LEGACY_CF_PAGES_TOKEN: ${{ secrets.LEGACY_CF_PAGES_TOKEN }}
+          LEGACY_CF_D1_TOKEN: ${{ secrets.LEGACY_CF_D1_TOKEN }}
+          LEGACY_CF_R2_READ_TOKEN: ${{ secrets.LEGACY_CF_R2_READ_TOKEN }}
+          APPROVAL_COMMENT: ${{ inputs.approval_comment }}
+          MIGRATIONS: ${{ inputs.migrations }}
+        run: |
+          python scripts/governed_deploy.py deploy production "$RELEASE_SHA" \
+            "$RUNNER_TEMP/legacy-release" "$RUNNER_TEMP/production-receipt.json" \
+            --stage-run "$STAGING_RUN" --stage-receipt "$RUNNER_TEMP/legacy-stage-evidence/staging-receipt.json" \
+            --test-run "$TEST_RUN" --test-receipt "$RUNNER_TEMP/legacy-test-evidence/test-receipt.json" \
+            --approval "$APPROVAL_COMMENT" --migrations "$MIGRATIONS"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && inputs.target == 'test'
+        with:
+          name: legacy-test-receipt
+          path: ${{ runner.temp }}/test-receipt.json
+          if-no-files-found: ignore
+          retention-days: 30
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && inputs.target == 'production'
+        with:
+          name: legacy-production-receipt
+          path: ${{ runner.temp }}/production-receipt.json
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,0 +1,87 @@
+name: Legacy staging
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  package:
+    if: ${{ !github.event.deleted && vars.LEGACY_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Verify exact main merge and checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/governed_deploy.py check "$GITHUB_SHA" --wait
+      - name: Build and seal Pages artifact
+        run: bash scripts/build-governed-release.sh "$RUNNER_TEMP/legacy-release" "$GITHUB_SHA"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: legacy-release
+          path: ${{ runner.temp }}/legacy-release/
+          if-no-files-found: error
+          retention-days: 30
+
+  staging:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: staging
+    concurrency:
+      group: legacy-pages-release
+      cancel-in-progress: false
+    permissions:
+      checks: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: legacy-release
+          path: ${{ runner.temp }}/legacy-release
+      - name: Deploy exact artifact to staging and smoke
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.LEGACY_CF_ACCOUNT_ID }}
+          LEGACY_CF_PAGES_PROJECT: ${{ vars.LEGACY_CF_PAGES_PROJECT }}
+          LEGACY_DEPLOY_ORIGIN: ${{ vars.LEGACY_DEPLOY_ORIGIN }}
+          LEGACY_D1_ID: ${{ vars.LEGACY_D1_ID }}
+          LEGACY_CF_PAGES_TOKEN: ${{ secrets.LEGACY_CF_PAGES_TOKEN }}
+        run: |
+          python scripts/governed_deploy.py deploy staging "$GITHUB_SHA" \
+            "$RUNNER_TEMP/legacy-release" "$RUNNER_TEMP/staging-receipt.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: legacy-staging-receipt
+          path: ${{ runner.temp }}/staging-receipt.json
+          if-no-files-found: ignore
+          retention-days: 30
