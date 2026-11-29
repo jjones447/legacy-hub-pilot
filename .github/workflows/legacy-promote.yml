@@ -29,6 +29,9 @@ on:
 
 permissions: {}
 
+env:
+  LEGACY_SOURCE_REVIEW_BOTS: ${{ vars.LEGACY_SOURCE_REVIEW_BOTS }}
+
 jobs:
   promote:
     if: ${{

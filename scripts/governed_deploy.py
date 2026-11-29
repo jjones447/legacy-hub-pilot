@@ -82,7 +82,11 @@ def github(suffix):
 
 def cloudflare(suffix, token="LEGACY_CF_PAGES_TOKEN"):
     account = matched(re.compile(r"[a-f0-9]{32}"), setting("CLOUDFLARE_ACCOUNT_ID"), "Cloudflare account")
-    record = json_request(f"https://api.cloudflare.com/client/v4/accounts/{account}/{suffix}", setting(token))
+    return cloudflare_result(f"accounts/{account}/{suffix}", token)
+
+
+def cloudflare_result(path, token):
+    record = json_request(f"https://api.cloudflare.com/client/v4/{path}", setting(token))
     require(record.get("success") is True, "Cloudflare refused provider read")
     return record["result"]
 
@@ -96,11 +100,27 @@ def on_main(sha, latest=False):
         require(github(f"compare/{sha}...{ref}")["status"] == "ahead", "Release SHA is outside main history")
 
 
+def source_review_bots():
+    raw = os.environ.get("LEGACY_SOURCE_REVIEW_BOTS", "")
+    entries = json.loads(raw) if raw else []
+    require(isinstance(entries, list), "Invalid source reviewer allowlist")
+    bots = {}
+    for entry in entries:
+        require(isinstance(entry, list) and len(entry) == 2, "Invalid source reviewer entry")
+        bot_id, login = entry
+        matched(re.compile(r"[a-z0-9][a-z0-9-]{0,38}\[bot\]"), login, "source reviewer bot login")
+        require(type(bot_id) is int and bot_id > 0 and bot_id not in bots and login not in bots.values(),
+                "Invalid or repeated source reviewer bot identity")
+        bots[bot_id] = login
+    return bots
+
+
 def require_pull_approval(pull):
     number, author_id = pull["number"], pull["user"]["id"]
     require(type(number) is int and number > 0 and type(author_id) is int, "Invalid merged pull request evidence")
     head = matched(SHA, pull["head"]["sha"], "merged pull request head")
     merged_at = utc(pull["merged_at"])
+    bots = source_review_bots()
     opinions = {}
     for page in count(1):
         reviews = github(f"pulls/{number}/reviews?per_page=100&page={page}")
@@ -110,7 +130,7 @@ def require_pull_approval(pull):
         for review in reviews:
             user = review.get("user") or {}
             reviewer_id = user.get("id")
-            if (type(reviewer_id) is int and reviewer_id != author_id and user.get("type") == "User"
+            if (type(reviewer_id) is int and reviewer_id != author_id and user.get("type") in {"User", "Bot"}
                     and review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}):
                 opinions[reviewer_id] = review
         if len(reviews) < 100:
@@ -119,16 +139,21 @@ def require_pull_approval(pull):
     approved = False
     for reviewer_id, review in opinions.items():
         state = review["state"]
-        if review.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
-            continue
         if state == "DISMISSED":
             continue
         if state == "APPROVED" and (review.get("commit_id") != head or utc(review["submitted_at"]) > merged_at):
             continue
-        login = matched(re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}"), review["user"]["login"], "reviewer login")
-        role = github(f"collaborators/{login}/permission")
-        if role.get("permission") not in {"admin", "write"} or (role.get("user") or {}).get("id") != reviewer_id:
-            continue
+        user = review["user"]
+        if user["type"] == "Bot":
+            if reviewer_id not in bots or bots[reviewer_id] != user.get("login"):
+                continue
+        else:
+            if review.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
+                continue
+            login = matched(re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}"), user["login"], "reviewer login")
+            role = github(f"collaborators/{login}/permission")
+            if role.get("permission") not in {"admin", "write"} or (role.get("user") or {}).get("id") != reviewer_id:
+                continue
         require(state != "CHANGES_REQUESTED", "Merged pull request has an outstanding request for changes")
         approved = True
     require(approved, "Merged pull request needs an effective pre-merge approval of its exact head")
@@ -253,10 +278,31 @@ def provider_binding(project, target, database, origin):
     cfg = configs[environment]
     require(cfg["d1_databases"]["LEGACY_DB"]["id"] == database and cfg["compatibility_date"] == "2026-07-01"
             and cfg["env_vars"]["ENVIRONMENT"]["value"] == environment, "Configured Pages binding or environment differs")
-    allowed = {f"https://{branch}.{domain}"} if environment == "preview" else {
-        "https://" + host for host in project.get("domains", []) if isinstance(host, str) and "." in host}
-    require(origin in allowed and urlsplit(origin).path == "", "Origin does not match the target Pages environment")
+    host = urlsplit(origin).hostname or ""
+    require(origin == f"https://{host}" and re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", host),
+            "Invalid Pages smoke origin")
+    if target == "test":
+        require(host == f"{branch}.{domain}", "Origin does not match the customer TEST Pages alias")
+    else:
+        require(not host.endswith(".pages.dev") and host in project.get("domains", []),
+                "Origin does not match a registered Pages custom domain")
     return branch, environment
+
+
+def verified_staging_alias(path, project, origin):
+    host = urlsplit(origin).hostname
+    alias = f"staging.{project['subdomain']}"
+    domain = cloudflare(f"{path}/domains/{host}")
+    require(domain.get("name") == host and domain.get("status") == "active", "Staging custom domain is not active in Pages")
+    identifier = re.compile(r"[a-f0-9]{32}")
+    zone = matched(identifier, setting("LEGACY_CF_DNS_ZONE_ID"), "staging DNS zone")
+    record_id = matched(identifier, setting("LEGACY_CF_DNS_RECORD_ID"), "staging DNS record ID")
+    record = cloudflare_result(f"zones/{zone}/dns_records/{record_id}", "LEGACY_CF_DNS_READ_TOKEN")
+    require(isinstance(record, dict) and record.get("id") == record_id and record.get("type") == "CNAME"
+            and record.get("name") == host and record.get("proxied") is True
+            and record.get("content", "").rstrip(".") == alias,
+            "Staging custom domain is not proxied to the exact preview branch")
+    return f"https://{alias}"
 
 
 def confirmed_deployment(record, sha, branch, environment, database):
@@ -284,7 +330,8 @@ def recheck_target(path, target, project, rollback, database, origin):
 def wrangler(args, cwd, token):
     env = {**os.environ, "CLOUDFLARE_API_TOKEN": setting(token), "CI": "true", "WRANGLER_SEND_METRICS": "false"}
     # Other environment credentials are for different steps, not subprocesses.
-    for name in ("LEGACY_CF_PAGES_TOKEN", "LEGACY_CF_D1_TOKEN", "LEGACY_CF_R2_READ_TOKEN", "GH_TOKEN"):
+    for name in ("LEGACY_CF_PAGES_TOKEN", "LEGACY_CF_D1_TOKEN", "LEGACY_CF_R2_READ_TOKEN",
+                 "LEGACY_CF_DNS_READ_TOKEN", "GH_TOKEN"):
         env.pop(name, None)
     result = subprocess.run(["node", str(WRANGLER), *args], cwd=cwd, env=env, capture_output=True, timeout=240)
     require(result.returncode == 0, "Wrangler command failed; reconcile provider state before retrying")
@@ -394,10 +441,18 @@ def apply_migrations(database, files):
         wrangler(["d1", "migrations", "apply", "LEGACY_DB", "--remote", "--config", "wrangler.json"], tmp, "LEGACY_CF_D1_TOKEN")
 
 
-def smoke(origin):
+def smoke(origin, staging_alias=None):
     opener = build_opener(NoRedirect)
+    headers = {"User-Agent": "Mozilla/5.0 (Legacy release smoke)"}
     for route in ("/", "/portal", "/profile", "/api/events"):
-        request = Request(origin + route, headers={"User-Agent": "Mozilla/5.0 (Legacy release smoke)"})
+        if staging_alias and not route.startswith("/api/"):
+            try:
+                with opener.open(Request(staging_alias + route, headers=headers), timeout=30):
+                    raise Refusal(f"Missing canonical staging redirect for {route}")
+            except HTTPError as redirect:
+                require(redirect.code == 308 and redirect.headers.get("Location") == origin + route,
+                        f"Unexpected canonical staging redirect for {route}")
+        request = Request(origin + route, headers=headers)
         try:
             result = opener.open(request, timeout=30)
         except HTTPError as error:
@@ -435,7 +490,8 @@ def deploy(args):
         stage = deployment_by_id(path, receipt["deployment"])
         require(confirmed_deployment(stage, sha, "staging", "preview", preview_db) == receipt["deployment"],
                 "Verified staging deployment no longer exists with its original binding")
-    result = {"sha": sha, "target": target, "artifact": artifact, "rollback": rollback, "run_id": setting("GITHUB_RUN_ID")}
+    result = {"sha": sha, "target": target, "artifact": artifact, "rollback": rollback, "origin": origin,
+              "run_id": setting("GITHUB_RUN_ID")}
     if target == "production":
         verified_run(args.test_run, PROMOTION_WORKFLOW, "workflow_dispatch")
         test = verified_receipt(args.test_receipt, "test", sha, artifact, args.test_run)
@@ -459,17 +515,27 @@ def deploy(args):
         apply_migrations(database, files)
     else:
         args.receipt.write_bytes(stable_json(result))
+    staging_alias = None
     with tempfile.TemporaryDirectory() as tmp:
         assets = Path(tmp) / "dist"
         shutil.copytree(args.artifact / "assets", assets)
         if target == "staging":
+            staging_alias = verified_staging_alias(path, project, origin)
             on_main(sha, latest=True)
         recheck_target(path, target, project, rollback, database, origin)
         wrangler(["pages", "deploy", "dist", "--project-name", project_name, "--branch", branch,
                   "--commit-hash", sha, "--commit-dirty=false", "--no-bundle"], tmp, "LEGACY_CF_PAGES_TOKEN")
     result["deployment"] = confirmed_deployment(branch_deployment(path, target), sha, branch, environment, database)
+    if staging_alias:
+        result["staging_alias"] = staging_alias
     args.receipt.write_bytes(stable_json(result))
-    smoke(origin)
+    if staging_alias:
+        verified_staging_alias(path, project, origin)
+    smoke(origin, staging_alias)
+    if staging_alias:
+        require(confirmed_deployment(branch_deployment(path, target), sha, branch, environment, database)
+                == result["deployment"], "Staging deployment changed during smoke verification")
+        verified_staging_alias(path, project, origin)
     result["verified_at"] = datetime.now(timezone.utc).isoformat()
     args.receipt.write_bytes(stable_json(result))
     print(f"{target} {sha} deployed as {result['deployment']}; rollback {rollback}")

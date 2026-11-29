@@ -1,11 +1,14 @@
 """Provider-free contract tests for the Legacy Pages release pipeline."""
 from datetime import datetime, timezone
+from email.message import Message
+from io import BytesIO
 import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -18,6 +21,8 @@ PREVIEW = "11111111-1111-4111-8111-111111111111"
 PROD = "22222222-2222-4222-8222-222222222222"
 DEPLOY = "33333333-3333-4333-8333-333333333333"
 NEXT_DEPLOY = "44444444-4444-4444-8444-444444444444"
+STAGING_ALIAS = "https://staging.legacy-hub-5qo.pages.dev"
+STAGING_ORIGIN = "https://staging.caregiversanctuary.org"
 STAMP = "2026-11-29T03:01:00Z"
 REPO = "some-org/some-project"
 NOW = datetime(2026, 11, 29, 14, tzinfo=timezone.utc)
@@ -28,7 +33,8 @@ def project():
         return {"d1_databases": {"LEGACY_DB": {"id": database}}, "compatibility_date": "2026-07-01",
                 "env_vars": {"ENVIRONMENT": {"value": environment}}}
     return {"source": None, "subdomain": "legacy-demo.pages.dev", "production_branch": "main",
-            "id": "legacy-pages-id", "name": "legacy-demo", "domains": ["legacy.example.org"],
+            "id": "legacy-pages-id", "name": "legacy-demo",
+            "domains": ["legacy.example.org", "staging.legacy.example.org"],
             "deployment_configs": {"preview": config(PREVIEW, "preview"), "production": config(PROD, "production")}}
 
 
@@ -105,6 +111,36 @@ class ReleaseContract(unittest.TestCase):
             evidence["pulls/7/reviews?per_page=100&page=2"] = [{**blocker, "state": "DISMISSED"}]
             gate.require_pull_approval(merged_pull())
 
+    def test_operator_allowlisted_bot_can_supply_independent_exact_head_approval(self):
+        bot = {"id": 360093038, "login": "pc2-gemini-gui-5[bot]", "type": "Bot"}
+        allowed = [[bot["id"], bot["login"]]]
+        bot_review = review(user=bot, author_association="NONE")
+        scenarios = [
+            ("not allowlisted", [], bot_review),
+            ("different ID", allowed, {**bot_review, "user": {**bot, "id": 99}}),
+            ("same ID different login", allowed, {**bot_review, "user": {**bot, "login": "other[bot]"}}),
+            ("stale head", allowed, {**bot_review, "commit_id": OTHER}),
+            ("post-merge", allowed, {**bot_review, "submitted_at": "2026-11-29T05:00:00Z"}),
+            ("dismissed", allowed, {**bot_review, "state": "DISMISSED"}),
+            ("comment only", allowed, {**bot_review, "state": "COMMENTED"}),
+        ]
+        for scenario, entries, opinion in scenarios:
+            with self.subTest(scenario=scenario), patch.dict("os.environ", {"LEGACY_SOURCE_REVIEW_BOTS": json.dumps(entries)}), patch.object(
+                gate, "github", return_value=[opinion],
+            ):
+                with self.assertRaisesRegex(gate.Refusal, "effective pre-merge approval"):
+                    gate.require_pull_approval(merged_pull())
+        with patch.dict("os.environ", {"LEGACY_SOURCE_REVIEW_BOTS": json.dumps(allowed)}), patch.object(
+            gate, "github", return_value=[bot_review],
+        ) as github:
+            gate.require_pull_approval(merged_pull())
+            github.assert_called_once_with("pulls/7/reviews?per_page=100&page=1")
+            with self.assertRaisesRegex(gate.Refusal, "effective pre-merge approval"):
+                gate.require_pull_approval({**merged_pull(), "user": bot})
+        with patch.dict("os.environ", {"LEGACY_SOURCE_REVIEW_BOTS": json.dumps(allowed * 2)}):
+            with self.assertRaisesRegex(gate.Refusal, "repeated source reviewer"):
+                gate.require_pull_approval(merged_pull())
+
     def test_only_successful_same_repo_originating_workflow(self):
         run = {"id": 20, "path": gate.STAGING_WORKFLOW, "event": "push", "head_branch": "main",
                "head_sha": SHA, "status": "completed", "conclusion": "success",
@@ -141,7 +177,7 @@ class ReleaseContract(unittest.TestCase):
     def test_environment_alias_and_database_match(self):
         p = project()
         self.assertEqual(("staging", "preview"), gate.provider_binding(p, "staging", PREVIEW,
-                                                                       "https://staging.legacy-demo.pages.dev"))
+                                                                       "https://staging.legacy.example.org"))
         self.assertEqual(("customer-test", "preview"), gate.provider_binding(p, "test", PREVIEW,
                                                                             "https://customer-test.legacy-demo.pages.dev"))
         self.assertEqual(("main", "production"), gate.provider_binding(p, "production", PROD,
@@ -154,6 +190,111 @@ class ReleaseContract(unittest.TestCase):
         p["deployment_configs"]["preview"]["d1_databases"]["LEGACY_DB"]["id"] = PROD
         with self.assertRaisesRegex(gate.Refusal, "distinct"):
             gate.provider_binding(p, "production", PROD, "https://legacy.example.org")
+
+    def test_real_staging_origin_requires_active_custom_domain_and_proxied_exact_branch(self):
+        host = "staging.caregiversanctuary.org"
+        zone = "a" * 32
+        record_id = "b" * 32
+        p = {**project(), "subdomain": "legacy-hub-5qo.pages.dev",
+             "domains": ["caregiversanctuary.org", host]}
+        self.assertEqual(gate.provider_binding(p, "staging", PREVIEW, STAGING_ORIGIN), ("staging", "preview"))
+        record = {"id": record_id, "type": "CNAME", "name": host, "proxied": True,
+                  "content": "staging.legacy-hub-5qo.pages.dev"}
+        path = "pages/projects/legacy-hub"
+        with patch.dict("os.environ", {"LEGACY_CF_DNS_ZONE_ID": zone, "LEGACY_CF_DNS_RECORD_ID": record_id}), patch.object(
+            gate, "cloudflare", return_value={"name": host, "status": "active"},
+        ) as pages, patch.object(gate, "cloudflare_result", return_value=record) as dns:
+            self.assertEqual(gate.verified_staging_alias(path, p, STAGING_ORIGIN), STAGING_ALIAS)
+            pages.assert_called_once_with(f"{path}/domains/{host}")
+            dns.assert_called_once_with(f"zones/{zone}/dns_records/{record_id}", "LEGACY_CF_DNS_READ_TOKEN")
+            for invalid in ({**record, "content": "legacy-hub-5qo.pages.dev"},
+                            {**record, "content": "customer-test.legacy-hub-5qo.pages.dev"},
+                            {**record, "proxied": False}):
+                with self.subTest(record=invalid), self.assertRaisesRegex(gate.Refusal, "exact preview branch"):
+                    dns.return_value = [invalid]
+                    gate.verified_staging_alias(path, p, STAGING_ORIGIN)
+            pages.return_value = {"name": host, "status": "pending"}
+            with self.assertRaisesRegex(gate.Refusal, "not active"):
+                gate.verified_staging_alias(path, p, STAGING_ORIGIN)
+
+    def test_staging_smoke_accepts_only_real_alias_to_exact_canonical_route(self):
+        def response(body, status, **headers):
+            result = BytesIO(body)
+            result.status = status
+            result.headers = Message()
+            for name, value in headers.items():
+                result.headers[name.replace("_", "-")] = value
+            return result
+
+        requested = []
+        redirect_origin = STAGING_ORIGIN
+
+        def open_url(request, timeout):
+            url = request.full_url
+            requested.append(url)
+            if url.startswith(STAGING_ALIAS):
+                target = redirect_origin + url.removeprefix(STAGING_ALIAS)
+                redirect = response(b"", 308, Location=target)
+                raise HTTPError(url, redirect.status, "redirect", redirect.headers, redirect)
+            if url.endswith("/api/events"):
+                return response(b"[]", 200, Content_Type="application/json")
+            return response(b"html", 200, Content_Type="text/html")
+
+        with patch.object(gate, "build_opener", return_value=Mock(open=open_url)):
+            gate.smoke(STAGING_ORIGIN, STAGING_ALIAS)
+            self.assertEqual(requested, [STAGING_ALIAS + "/", STAGING_ORIGIN + "/",
+                                         STAGING_ALIAS + "/portal", STAGING_ORIGIN + "/portal",
+                                         STAGING_ALIAS + "/profile", STAGING_ORIGIN + "/profile",
+                                         STAGING_ORIGIN + "/api/events"])
+            for wrong in ("https://caregiversanctuary.org", "https://unrelated.example.org",
+                          "http://staging.caregiversanctuary.org", STAGING_ORIGIN + ":443"):
+                with self.subTest(redirect=wrong), self.assertRaisesRegex(gate.Refusal, "Unexpected canonical staging redirect"):
+                    requested.clear()
+                    redirect_origin = wrong
+                    gate.smoke(STAGING_ORIGIN, STAGING_ALIAS)
+                self.assertEqual(requested, [STAGING_ALIAS + "/"])
+
+    def test_staging_requires_verified_origin_before_upload_and_same_deployment_after_smoke(self):
+        p = {**project(), "subdomain": "legacy-hub-5qo.pages.dev", "domains": ["staging.caregiversanctuary.org"]}
+        environment = {"LEGACY_CF_PAGES_PROJECT": "legacy-demo", "LEGACY_D1_ID": PREVIEW,
+                       "LEGACY_DEPLOY_ORIGIN": STAGING_ORIGIN, "GITHUB_RUN_ID": "25"}
+        installed = {"id": NEXT_DEPLOY, "environment": "preview", "latest_stage": {"status": "success"},
+                     "deployment_trigger": {"metadata": {"commit_hash": SHA, "branch": "staging"}},
+                     "d1_databases": {"LEGACY_DB": {"id": PREVIEW}}}
+        rollback = {**installed, "id": DEPLOY}
+        for scenario in ("bad DNS", "alias drift", "stable"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "assets").mkdir()
+                (root / "assets/profile.html").write_text("<h1>Profile</h1>")
+                args = SimpleNamespace(target="staging", sha=SHA, artifact=root, receipt=root / "receipt.json")
+                origin_check = Mock(return_value=STAGING_ALIAS)
+                if scenario == "bad DNS":
+                    origin_check.side_effect = gate.Refusal("Bad staging DNS")
+                alias_reads = [rollback, installed, rollback if scenario == "alias drift" else installed]
+                with patch.dict("os.environ", environment), patch.multiple(
+                    gate, verified_artifact=Mock(return_value="a" * 64), reviewed_main=Mock(), on_main=Mock(),
+                    cloudflare=Mock(return_value=p), branch_deployment=Mock(side_effect=alias_reads), recheck_target=Mock(),
+                    verified_staging_alias=origin_check, wrangler=Mock(), smoke=Mock(),
+                ):
+                    if scenario == "bad DNS":
+                        with self.assertRaisesRegex(gate.Refusal, "Bad staging DNS"):
+                            gate.deploy(args)
+                        gate.wrangler.assert_not_called()
+                        gate.smoke.assert_not_called()
+                        continue
+                    if scenario == "alias drift":
+                        with self.assertRaisesRegex(gate.Refusal, "Staging deployment changed"):
+                            gate.deploy(args)
+                    else:
+                        with patch("builtins.print"):
+                            gate.deploy(args)
+                    gate.smoke.assert_called_once_with(STAGING_ORIGIN, STAGING_ALIAS)
+                    receipt = json.loads(args.receipt.read_bytes())
+                    self.assertEqual(receipt["deployment"], NEXT_DEPLOY)
+                    self.assertEqual(receipt["origin"], STAGING_ORIGIN)
+                    self.assertEqual(receipt["staging_alias"], STAGING_ALIAS)
+                    self.assertEqual("verified_at" in receipt, scenario == "stable")
 
     def test_provider_deployment_requires_exact_sha_and_binding(self):
         deployment = {"id": DEPLOY, "environment": "preview", "latest_stage": {"status": "success"},
@@ -181,6 +322,8 @@ class ReleaseContract(unittest.TestCase):
                                ("user", {"type": "User", "login": "other"})]:
                 with self.subTest(field=field), patch.dict(approval, {field: bad}), self.assertRaises(gate.Refusal):
                     gate.approval("20", SHA, test, artifact, plan)
+            with patch.dict(approval, {"user": {"type": "Bot", "login": "customer"}}), self.assertRaises(gate.Refusal):
+                gate.approval("20", SHA, test, artifact, plan)
 
     def test_nightly_backup_manifest_and_each_payload(self):
         prefix = "legacy-hub/2026-11-29"

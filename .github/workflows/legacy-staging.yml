@@ -6,6 +6,9 @@ on:
 
 permissions: {}
 
+env:
+  LEGACY_SOURCE_REVIEW_BOTS: ${{ vars.LEGACY_SOURCE_REVIEW_BOTS }}
+
 jobs:
   package:
     if: ${{ !github.event.deleted && vars.LEGACY_DEPLOY_ENABLED == 'true' }}
@@ -75,6 +78,9 @@ jobs:
           LEGACY_DEPLOY_ORIGIN: ${{ vars.LEGACY_DEPLOY_ORIGIN }}
           LEGACY_D1_ID: ${{ vars.LEGACY_D1_ID }}
           LEGACY_CF_PAGES_TOKEN: ${{ secrets.LEGACY_CF_PAGES_TOKEN }}
+          LEGACY_CF_DNS_ZONE_ID: ${{ vars.LEGACY_CF_DNS_ZONE_ID }}
+          LEGACY_CF_DNS_RECORD_ID: ${{ vars.LEGACY_CF_DNS_RECORD_ID }}
+          LEGACY_CF_DNS_READ_TOKEN: ${{ secrets.LEGACY_CF_DNS_READ_TOKEN }}
         run: |
           python scripts/governed_deploy.py deploy staging "$GITHUB_SHA" \
             "$RUNNER_TEMP/legacy-release" "$RUNNER_TEMP/staging-receipt.json"

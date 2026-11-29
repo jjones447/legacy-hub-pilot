@@ -16,9 +16,13 @@ test('staging is automatic and production credentials require a manual protected
   const promote = readFileSync(new URL('legacy-promote.yml', workflows), 'utf8');
   assert.match(staging, /on:\n  push:\n    branches: \[main\]/);
   assert.match(staging, /environment: staging/);
+  assert.match(staging, /LEGACY_SOURCE_REVIEW_BOTS: \$\{\{ vars\.LEGACY_SOURCE_REVIEW_BOTS \}\}/);
+  assert.match(staging, /LEGACY_CF_DNS_READ_TOKEN: \$\{\{ secrets\.LEGACY_CF_DNS_READ_TOKEN \}\}/);
   assert.doesNotMatch(staging, /production|LEGACY_CF_D1_TOKEN|LEGACY_CF_R2_READ_TOKEN/);
   assert.match(promote, /on:\n  workflow_dispatch:/);
   assert.doesNotMatch(promote, /\n  push:/);
+  assert.doesNotMatch(promote, /LEGACY_CF_DNS_READ_TOKEN/);
+  assert.match(promote, /LEGACY_SOURCE_REVIEW_BOTS: \$\{\{ vars\.LEGACY_SOURCE_REVIEW_BOTS \}\}/);
   assert.match(promote, /github.ref == 'refs\/heads\/main'/);
   assert.match(promote, /vars.LEGACY_PRODUCTION_PROMOTION == 'true'/);
   assert.match(promote, /inputs.target == 'production' && 'production' \|\| 'test'/);
