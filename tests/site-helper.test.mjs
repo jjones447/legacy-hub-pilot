@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { onRequestGet as readStaff, onRequestPost as askStaff } from '../functions/api/agent/[[path]].js';
 import { setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
+import publicPack from '../functions/_lib/site-helper-public-pack.mjs';
 import { reserveGuideRequest } from '../functions/_lib/site-helper-rate.mjs';
 import { onRequestGet, onRequestPost } from '../functions/api/site-guide.js';
 
@@ -43,6 +44,15 @@ function guideRequest(question, { ip = '192.0.2.10', requestOrigin = origin, raw
     body: raw ?? JSON.stringify({ question }),
   });
 }
+
+test('public portal citations use the signed-out sign-in section', () => {
+  const portal = publicPack.filter(source => source.id.startsWith('portal-'));
+  assert.ok(portal.some(source => source.text.includes('sign-in link')));
+  assert.ok(portal.every(source => source.url === '/portal.html#loginView'));
+  for (const source of portal) {
+    assert.doesNotMatch(source.text, /SAMPLE DATA|SAMPLE \/ TEST|Respite Registration|My Profile & Intake/i);
+  }
+});
 
 test('verified Staff chat receives a matched guide and emits a server-owned citation', async () => {
   const request = new Request(origin + '/api/agent/chat', {
