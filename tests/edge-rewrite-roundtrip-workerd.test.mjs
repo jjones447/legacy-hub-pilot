@@ -5,7 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, readdirSync, existsSync, mkdtempSync } from 'node:fs';
-import { resolve, dirname, join } from 'node:path';
+import { basename, resolve, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
@@ -175,9 +175,9 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
       heading: "Caregiving can change <strong>every part</strong> of life.<br>You shouldn't have to navigate it alone. <a href=\"javascript&colon;alert(1)\">inert link</a>"
     };
 
-    // Locate local D1 SQLite file
+    // Miniflare also writes a metadata.sqlite sidecar under the D1 directory.
     const entries = readdirSync(tempDir, { recursive: true });
-    const sqliteFiles = entries.filter((e) => e.includes('d1') && e.endsWith('.sqlite'));
+    const sqliteFiles = entries.filter((e) => e.includes('d1') && e.endsWith('.sqlite') && basename(e) !== 'metadata.sqlite');
     assert.equal(sqliteFiles.length, 1, 'exactly one owned synthetic D1 sqlite file must exist');
     const sqliteFile = join(tempDir, sqliteFiles[0]);
 

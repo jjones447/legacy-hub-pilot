@@ -106,7 +106,7 @@ test('package and CI choose units; runtime has its own explicit command', () => 
   assert.equal(pkg.scripts.test, 'node scripts/run-tests.mjs unit');
   assert.equal(pkg.scripts['test:unit'], pkg.scripts.test);
   assert.equal(pkg.scripts['test:runtime'], 'node scripts/run-tests.mjs runtime');
-  assert.equal(pkg.devDependencies.wrangler, '4.139.0');
+  assert.equal(pkg.devDependencies.wrangler, '4.162.0');
   const workflow = read('.github/workflows/tests.yml');
   assert.match(workflow, /run: npm run test:unit/);
   assert.match(workflow, /runtime NOT RUN/);
