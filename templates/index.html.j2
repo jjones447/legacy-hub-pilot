@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- Legacy build: legacy-handoff-check-20261106 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -16,7 +17,7 @@
 {% include '_header.html.j2' %}
 
 <section class="hero has-video">
-  <video class="hero-video" autoplay muted loop playsinline preload="metadata"
+  <video class="hero-video" autoplay muted loop playsinline preload="metadata" data-playback-rate="0.75"
          poster="media/hero-poster.jpg" aria-hidden="true" tabindex="-1">
     <source src="media/hero.webm" type="video/webm">
     <source src="media/hero.mp4" type="video/mp4">
@@ -33,14 +34,10 @@
   </div>
 </section>
 
-<section class="home-journey">
-  <div class="container">
-    <div class="section-head">
-      <h2 data-cs="home.journey.heading">{{ sections["home.journey"].heading }}</h2>
-      <p data-cs="home.journey.paragraph">{{ sections["home.journey"].paragraph }}</p>
-    </div>
-  </div>
-</section>
+<section class="home-journey beyond-support" aria-labelledby="beyondSupportHeading"><div class="container"><div class="section-head"><h2 id="beyondSupportHeading">Beyond Resources. Real Support.</h2><p>Caregivers hear it all the time. Take a break. Ask for help. Join a support group. Make time for yourself.</p><p>But what happens when taking a break isn&#x27;t that simple? When you don&#x27;t have someone to stay with your loved one? Or when you&#x27;re already so overwhelmed that figuring out where to start feels like another responsibility?</p><p>That&#x27;s the gap we&#x27;re working to close.</p><p>At Legacy, we don&#x27;t just tell caregivers what resources are available. We help them access the support they need and provide many of those services ourselves, from respite and hands-on caregiver coaching to education, wellness opportunities, and ongoing connection.</p><p>And we believe what happens afterward matters. We stay connected, track participation, and work to understand whether that support is making a difference in caregivers&#x27; everyday lives.</p><p><strong>Because finding help is one thing. Actually receiving it is another.</strong></p></div><div class="card-grid beyond-steps"><article class="card"><span class="beyond-step-icon" aria-hidden="true">1</span><h3>Identify the Need</h3><p>We listen to caregivers and understand the challenges they&#x27;re facing.</p></article><article class="card"><span class="beyond-step-icon" aria-hidden="true">2</span><h3>Provide the Support</h3><p>We help caregivers access practical services and provide many of those services directly.</p></article><article class="card"><span class="beyond-step-icon" aria-hidden="true">3</span><h3>Measure the Difference</h3><p>We track participation, follow up, and work to understand whether the support caregivers receive is helping.</p></article></div></div></section>
+
+{# Requester, Nov 15 2026 (ts 1794761678.248889): introduces the Caregiver Sanctuary Model before "How We Support Caregivers". #}
+
 
 <section class="section-sand home-support">
   <div class="container">
@@ -48,9 +45,9 @@
       <h2 class="home-support-heading" data-cs="home.support.heading">{{ sections["home.support"].heading }}</h2>
     </div>
 {% set support_navigation = {
-      "Wellness": {"href": "wellness-passport.html", "description": "Connect with wellness activities, partner experiences, and grant benefits.", "label": "About the passport"},
-      "Respite": {"href": "drop-in-respite.html", "description": "Time to breathe while your loved one is somewhere safe, engaged and cared for.", "label": "About Drop-In Respite"},
-      "Community": {"href": "community-series.html", "description": "Gatherings and wellness sessions for caregivers across the community.", "label": "About the series"}
+      "Wellness": {"href": "wellness-passport.html", "description": "Activities and experiences that support caregivers' mental, emotional, and physical well-being.", "label": "About the passport"},
+      "Respite": {"href": "drop-in-respite.html", "description": "Time to rest, recharge, and focus on yourself while your loved one is safely cared for.", "label": "About Drop-In Respite"},
+      "Community": {"href": "community-series.html", "description": "Supportive spaces to connect with others, share experiences, and feel less alone.", "label": "About the series"}
 } %}
     <div class="card-grid">
 {%- for tile in sections["home.support"].tiles %}
@@ -67,6 +64,33 @@
     <p class="mt-32" data-cs="home.support.secondary">{{ sections["home.support"].secondary }}</p>
   </div>
 </section>
+
+<section class="home-model" aria-labelledby="homeModelHeading">
+  <div class="container">
+    <div class="section-head">
+      <h2 id="homeModelHeading">Caregiver Support Rooted in Community</h2>
+      <p>Caregiving doesn’t happen in isolation, and supporting caregivers shouldn’t either.</p>
+      <p>At Legacy, we’ve learned that caregivers need different kinds of support at different times. Sometimes it’s a break. Sometimes it’s someone to talk to, information to help make a difficult decision, or simply an opportunity to do something for themselves.</p>
+      <p>That’s what the Caregiver Sanctuary Model is built around. We bring together respite, education, wellness, peer support, and community partnerships to help caregivers get the support they need.</p>
+      <p><strong>Because caring for caregivers takes a community.</strong></p>
+    </div>
+    <p><a href="our-model.html" class="btn btn-coral">Explore Our Model</a></p>
+  </div>
+</section>
+<details class="container beyond-journey"><summary>More about the caregiving journey</summary>
+<section class="home-journey">
+  <div class="container">
+    <div class="section-head">
+      <h2 data-cs="home.journey.heading">{{ sections["home.journey"].heading }}</h2>
+      <div data-cs-list="home.journey.paragraph">
+{%- for paragraph in sections["home.journey"].paragraph.split('\n\n') %}
+        <p>{{ paragraph }}</p>
+{%- endfor %}
+        </div>
+    </div>
+  </div>
+</section>
+</details>
 
 {% with carousel_id="community", carousel_title="Moments from our community",
         carousel_blurb="Caregivers, families and volunteers at Legacy events.",
@@ -95,17 +119,21 @@
   <div class="container">
     <div class="section-head">
       <span class="eyebrow">Caregiver voices</span>
-      <h2>Stories from our community</h2>
+      <h2>The People Behind the Stories</h2>
     </div>
     <div class="quote-grid">
-      <div class="quote-card">
-        <blockquote>"Legacy reminded me that I mattered too."</blockquote>
-      </div>
-      <div class="quote-card">
-        <blockquote>"Before Legacy, I felt completely alone. Now I have a community that understands what I'm going through."</blockquote>
-      </div>
+      <figure class="quote-card voice-card">
+        <blockquote>“The bonds we build are strong.”</blockquote>
+        <figcaption class="voice-by">— Lisa Smith</figcaption>
+        <a class="more" href="caregiver-stories.html#story-lisa-smith">Read Lisa’s full story &rarr;</a>
+      </figure>
+      <figure class="quote-card voice-card">
+        <blockquote>“I felt so supported by Legacy’s founder”</blockquote>
+        <figcaption class="voice-by">— Lena C. Taylor</figcaption>
+        <a class="more" href="caregiver-stories.html#story-lena-c-taylor">Read Lena’s full story &rarr;</a>
+      </figure>
     </div>
-    <p class="mt-32"><a href="programs.html" class="btn btn-outline">Read More Stories</a></p>
+    <p class="mt-32"><a href="caregiver-stories.html" class="btn btn-outline">Read Their Stories</a></p>
   </div>
 </section>
 
@@ -126,8 +154,7 @@
         <a class="more" href="events.html">Register →</a>
       </div>
     </div>
-{%- else %}
-    <p class="muted">Schedule pending. Confirmed dates and registration details will appear on the Events page.</p>
+{#- Requester, Nov 12 (ts 1794513519.403519): no "Schedule pending" note on the home page. #}
 {%- endfor %}
     <p class="mt-24"><a href="events.html" class="btn btn-outline">View Events</a></p>
   </div>
@@ -149,6 +176,11 @@
       <li><a href="https://www.greatermilwaukeefoundation.org/"><img src="media/client-oct16/partners/greater-milwaukee-foundation.webp" alt="Greater Milwaukee Foundation" width="2478" height="739" loading="lazy" decoding="async"></a></li>
       <li><a href="https://bader.org/"><img src="media/client-oct16/partners/bader-philanthropies.png" alt="Bader Philanthropies" width="11433" height="3985" loading="lazy" decoding="async"></a></li>
       <li><a href="https://veridianhomes.com/about/veridian-foundation/"><img src="media/client-oct16/partners/veridian-foundation.png" alt="Veridian Foundation" width="3199" height="778" loading="lazy" decoding="async"></a></li>
+      <li><a href="https://www.aarp.org/states/wisconsin/"><img src="media/client-oct16/partners/aarp-milwaukee.png" alt="AARP Milwaukee" width="890" height="301" loading="lazy" decoding="async"></a></li>
+      <li><a href="https://www.alz.org/wi"><img src="media/client-oct16/partners/alzheimers-association-wisconsin-chapter.png" alt="Alzheimer's Association Wisconsin Chapter" width="218" height="109" loading="lazy" decoding="async"></a></li>
+      <li><a href="https://wai.wisc.edu/"><img src="media/client-oct16/partners/wisconsin-alzheimers-institute.png" alt="Wisconsin Alzheimer's Institute, University of Wisconsin School of Medicine and Public Health, Regional Milwaukee Office" width="230" height="126" loading="lazy" decoding="async"></a></li>
+      <li><a href="https://county.milwaukee.gov/EN/DHHS"><img src="media/client-oct16/partners/milwaukee-county-dhhs.webp" alt="Milwaukee County Department of Health &amp; Human Services" width="276" height="123" loading="lazy" decoding="async"></a></li>
+      <li><a href="https://archwellhealth.com/"><img src="media/client-oct16/partners/archwell-health.png" alt="ArchWell Health" width="123" height="46" loading="lazy" decoding="async"></a></li>
     </ul>
   </div>
 </section>
@@ -163,6 +195,35 @@
 </section>
 
 {% include '_membership-modal.html.j2' %}
+<section class="home-email-list" id="email-list" aria-labelledby="emailListHeading">
+  <div class="container">
+    <div class="email-list-card">
+      <span class="eyebrow">Email list</span>
+      <h2 id="emailListHeading" class="mb-12">Join our email list</h2>
+      <p class="muted">Occasional news about Legacy events, caregiver resources and community updates.</p>
+      <form id="emailListForm" data-action="submit-email-list" method="post" action="#email-list">
+        <div class="field">
+          <label for="emailListFirstName">First name <span class="muted small">(optional)</span></label>
+          <input id="emailListFirstName" type="text" autocomplete="given-name" maxlength="100">
+        </div>
+        <div class="field">
+          <label for="emailListEmail">Email address</label>
+          <input id="emailListEmail" type="email" autocomplete="email" maxlength="254" required aria-required="true">
+        </div>
+        <p class="privacy-line" id="emailListConsent">By joining, you agree to receive occasional emails from Legacy. You can unsubscribe anytime.</p>
+        <!-- Fail closed without the script (#302 review P3): the inputs have no name, so a native
+             submission carries no personal data; the form uses POST, never a URL query; and the
+             button stays disabled until app.js has wired the JSON sign-up. -->
+        <button type="submit" class="btn btn-coral w-100" aria-describedby="emailListConsent" disabled>Join the email list</button>
+        <p class="small muted" data-email-list-not-ready>The sign-up needs JavaScript to be turned on. You can also ask Legacy to add you through the <a href="about.html#contact">contact information</a>.</p>
+        <p data-email-list-pending role="status" aria-live="polite" hidden>Adding you to the email list. Please wait; don't submit it again.</p>
+        <div class="success-note" data-intake-success role="status" aria-live="polite" tabindex="-1">Thank you. We've received your request to join the Legacy email list. If you previously unsubscribed and want to rejoin, please <a href="about.html#contact">contact Legacy</a>.</div>
+        <div class="error-note" data-intake-error role="alert" aria-live="assertive" tabindex="-1"></div>
+      </form>
+    </div>
+  </div>
+</section>
+
 <section class="section-sand" id="donate">
   <div class="container text-center">
     <span class="eyebrow">Donate</span>

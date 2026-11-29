@@ -24,8 +24,10 @@ SITE_URL = "https://caregiversanctuary.org"
 DEFAULT_SHARE_IMAGE = f"{SITE_URL}/media/share-default.jpg"
 
 PAGE_METADATA = {
+    "membership.html": {"title": "Caregiver Sanctuary Membership — Legacy Home & Respite Care Foundation", "description": "Free membership connects caregivers with Legacy support, resources and community.", "stylesheets": ("membership.css",)},
     "index.html": {
         "title": "Legacy Home & Respite Care Foundation — Caregiver Wellness & Resource Hub",
+        "stylesheets": ("beyond-support.css",),
         "description": "Supporting dementia caregivers through community, wellness, and respite.",
     },
     "about.html": {
@@ -34,7 +36,7 @@ PAGE_METADATA = {
     },
     "resources.html": {
         "title": "Resource Hub — Legacy Home & Respite Care Foundation",
-        "description": "Everything in one place — crisis lines, education, caregiver tools, local organizations, and practical support for dementia caregivers.",
+        "description": "Caregiving comes with questions, challenges, and decisions that aren’t always easy to navigate. Our Resource Hub brings together helpful information, tools, and support to guide you along the way.",
     },
     "events.html": {
         "title": "Events — Legacy Home & Respite Care Foundation",
@@ -64,13 +66,22 @@ PAGE_METADATA = {
         "title": "Caregiver Tools & Guides — Legacy Home & Respite Care Foundation",
         "description": "Guides, worksheets, checklists and downloads for dementia caregiving.",
     },
+    "caregiver-stories.html": {
+        "title": "Caregiver Stories — Legacy Home & Respite Care Foundation",
+        "description": "Caregivers share, in their own words, what Legacy Home & Respite Care Foundation and the Caregiver Sanctuary have meant to them.",
+    },
+    "our-model.html": {
+        "title": "Our Model — Legacy Home & Respite Care Foundation",
+        "description": "The Caregiver Sanctuary Model: caregiver wellness, rooted in community. How Legacy brings together respite, education, wellness, peer support, and community partnerships.",
+        "stylesheets": ("our-model.css",),
+    },
     "community-series.html": {
         "title": "Caregiver Sanctuary Community Series — Legacy Home & Respite Care Foundation",
-        "description": "A rotating series of caregiver gatherings across Greater Milwaukee libraries, parks, and partner spaces.",
+        "description": "Connection. Community. Time for You. Gatherings and experiences for dementia family caregivers, hosted with local businesses and community spaces.",
     },
     "drop-in-respite.html": {
         "title": "Drop-In Respite — Legacy Home & Respite Care Foundation",
-        "description": "Drop-in respite for dementia caregivers: trained staff, engaging activities, and a moment to breathe.",
+        "description": "FREE monthly Drop-In Respite at Ebenezer in Milwaukee: every third Thursday, 10 AM–2 PM. Person-centered activities for your loved one, time for you.",
     },
     "coming-soon.html": {
         "title": "Caregiver Sanctuary &mdash; Legacy Home &amp; Respite Care Foundation",
@@ -98,7 +109,8 @@ PAGE_METADATA = {
     },
     "wellness-passport.html": {
         "title": "Caregiver Wellness Passport — Legacy Home & Respite Care Foundation",
-        "description": "A way for caregivers to engage in wellness activities, track restorative moments, and earn community rewards.",
+        "description": "The Caregiver Wellness Passport was created to encourage family caregivers to make their own well-being a priority.",
+        "stylesheets": ("wellness-passport.css",),
     },
     "faq.html": {
         "title": "Frequently Asked Questions — Legacy Home & Respite Care Foundation",
@@ -106,34 +118,44 @@ PAGE_METADATA = {
     },
     "get-involved.html": {
         "title": "Get Involved — Legacy Home & Respite Care Foundation",
+        "stylesheets": ("get-involved.css",),
         "description": "Partner, volunteer, sponsor, or invite us to speak to help support dementia caregivers.",
     },
     "portal.html": {
         "title": "Caregiver Portal — Legacy Home & Respite Care Foundation",
-        "description": "Your events, your grant and your resources, in one place.",
+        "description": "Your events, your wellness and your resources, in one place.",
     },
     "programs-events.html": {
         "title": "Programs & Events — Legacy Home & Respite Care Foundation",
         "description": "Supporting caregivers in every stage of the journey with respite, support groups, and wellness.",
+        "stylesheets": ("programs-events.css",),
     },
     "sanctuary.html": {
         "title": "Caregiver Sanctuary — Legacy Home & Respite Care Foundation",
         "description": "Building communities where caregivers don't have to navigate dementia alone.",
+        "stylesheets": ("sanctuary.css",),
+    },
+    "unsubscribe.html": {
+        "title": "Unsubscribe — Legacy Home & Respite Care Foundation",
+        "description": "Leave the Legacy Home & Respite Care Foundation email list.",
+        "robots": "noindex",
     },
 }
 
 PAGES = {
+    "membership.html": "membership.html.j2",
     "index.html": "index.html.j2",
     "resources.html": "resources.html.j2",
     "events.html": "events.html.j2",
     "about.html": "about.html.j2",
-    "programs.html": "programs.html.j2",
     "request-support.html": "request-support.html.j2",
     "gallery.html": "gallery.html.j2",
     "trusted-resources.html": "trusted-resources.html.j2",
     "follow-and-learn.html": "follow-and-learn.html.j2",
     "caregiver-tools.html": "caregiver-tools.html.j2",
     "community-series.html": "community-series.html.j2",
+    "our-model.html": "our-model.html.j2",
+    "caregiver-stories.html": "caregiver-stories.html.j2",
     "drop-in-respite.html": "drop-in-respite.html.j2",
     "coming-soon.html": "coming-soon.html.j2",
     "blog.html": "blog.html.j2",
@@ -142,6 +164,7 @@ PAGES = {
     "community-wellness-partners.html": "community-wellness-partners.html.j2",
     "dementia-friendly-training.html": "dementia-friendly-training.html.j2",
     "wellness-passport.html": "wellness-passport.html.j2",
+    "unsubscribe.html": "unsubscribe.html.j2",
 }
 
 # Hand-authored pages that are NOT template-rendered but DO share the public chrome.
@@ -171,7 +194,8 @@ def load_content() -> dict:
     sections = json.loads((ROOT / "content" / "page-sections.json").read_text(encoding="utf-8"))
     gallery = json.loads((ROOT / "content" / "gallery.json").read_text(encoding="utf-8"))
     links = json.loads((ROOT / "content" / "resource-links.json").read_text(encoding="utf-8"))
-    return {"resources": resources["items"], "events": events["items"],
+    return {"resources": resources["items"], "downloads": resources.get("downloads", []),
+            "events": events["items"],
             "sections": sections["items"], "gallery": gallery["items"],
             "trusted_organizations": links["trusted_organizations"],
             "caregiver_recommended": links["caregiver_recommended"],
@@ -248,6 +272,8 @@ def render_head_for_page(env: Environment, page: str) -> str:
         "og_url": og_url,
         "og_type": meta.get("og_type", "website"),
         "og_site_name": meta.get("og_site_name", "Legacy Home & Respite Care Foundation, Inc."),
+        "robots": meta.get("robots"),
+        "page_stylesheets": meta.get("stylesheets", ()),
         "default_share_image": DEFAULT_SHARE_IMAGE,
         "site_url": SITE_URL,
     }
@@ -272,9 +298,16 @@ def render_coming_soon_head() -> str:
 def asset_versions() -> dict:
     """Return 12-hex-char SHA-256 prefixes for versioned root stylesheet and script assets."""
     return {
+        "membership.css": hashlib.sha256((ROOT / "membership.css").read_bytes()).hexdigest()[:12],
+        "beyond-support.css": hashlib.sha256((ROOT / "beyond-support.css").read_bytes()).hexdigest()[:12],
         "styles.css": hashlib.sha256((ROOT / "styles.css").read_bytes()).hexdigest()[:12],
         "app.js": hashlib.sha256((ROOT / "app.js").read_bytes()).hexdigest()[:12],
         "staff.js": hashlib.sha256((ROOT / "staff.js").read_bytes()).hexdigest()[:12],
+        "wellness-passport.css": hashlib.sha256((ROOT / "wellness-passport.css").read_bytes()).hexdigest()[:12],
+        "our-model.css": hashlib.sha256((ROOT / "our-model.css").read_bytes()).hexdigest()[:12],
+        "sanctuary.css": hashlib.sha256((ROOT / "sanctuary.css").read_bytes()).hexdigest()[:12],
+        "get-involved.css": hashlib.sha256((ROOT / "get-involved.css").read_bytes()).hexdigest()[:12],
+        "programs-events.css": hashlib.sha256((ROOT / "programs-events.css").read_bytes()).hexdigest()[:12],
     }
 
 
