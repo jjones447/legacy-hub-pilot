@@ -24,7 +24,8 @@ async function getWrangler() {
   const cli = join(packageDir, 'bin', 'wrangler.js');
   assert.ok(existsSync(cli), 'Required local Wrangler CLI is missing; no automatic installation');
   const api = await import(pathToFileURL(join(packageDir, 'wrangler-dist', 'cli.js')).href);
-  assert.equal(typeof api.unstable_dev, 'function', 'Required local Wrangler API is unavailable');
+  assert.equal(typeof api.unstable_startWorker, 'function', 'Required local Wrangler Worker API is unavailable');
+  assert.equal(typeof api.unstable_generateASSETSBinding, 'function', 'Required local Wrangler Pages asset API is unavailable');
   return { ...api, cli };
 }
 
@@ -89,25 +90,42 @@ function buildWorkerBundle(tempDir, cli) {
   return join(bundleDir, 'index.js');
 }
 
-async function startDevWorker(unstable_dev, tempDir, workerScript, config) {
-  return await unstable_dev(workerScript, {
-    config,
-    local: true,
-    envFiles: [],
-    persistTo: tempDir,
-    ip: '127.0.0.1',
-    logLevel: 'none',
-    experimental: {
-      watch: false,
-      liveReload: false,
-      showInteractiveDevSession: false,
-      disableDevRegistry: true,
-      disableExperimentalWarning: true,
-      enablePagesAssetsServiceBinding: {
-        directory: join(tempDir, 'assets')
-      }
-    }
-  });
+async function startDevWorker(wrangler, tempDir, workerScript, config) {
+  // Own the Pages metadata watcher alongside the local Worker so both stop.
+  const assets = new AbortController();
+  let runtime;
+  try {
+    const fetcher = await wrangler.unstable_generateASSETSBinding({
+      directory: join(tempDir, 'assets'),
+      log: console,
+      signal: assets.signal,
+    });
+    runtime = await wrangler.unstable_startWorker({
+      config,
+      entrypoint: workerScript,
+      envFiles: [],
+      bindings: { ASSETS: { type: 'fetcher', fetcher } },
+      dev: {
+        remote: false,
+        watch: false,
+        persist: tempDir,
+        logLevel: 'none',
+        server: { hostname: '127.0.0.1', port: 0 },
+      },
+    });
+    const url = await runtime.url;
+    return {
+      url,
+      async stop() {
+        assets.abort();
+        await runtime.dispose();
+      },
+    };
+  } catch (error) {
+    assets.abort();
+    await runtime?.dispose();
+    throw error;
+  }
 }
 
 test('round-trip workerd: edge rewrite on real workerd runtime matches committed build byte-for-byte', async (t) => {
@@ -137,9 +155,9 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
   buildSite(rootDir, join(tempDir, 'assets'));
   setupDatabase(tempDir, wrangler.cli, config);
   const workerScript = buildWorkerBundle(tempDir, wrangler.cli);
-  worker = await startDevWorker(wrangler.unstable_dev, tempDir, workerScript, config);
+  worker = await startDevWorker(wrangler, tempDir, workerScript, config);
 
-  const baseUrl = `http://127.0.0.1:${worker.port}`;
+  const baseUrl = worker.url.origin;
   const pages = getPagesWithDataCs();
   assert.ok(pages.length >= 6, `expected at least 6 marked pages, got ${pages.length}`);
 
@@ -192,9 +210,9 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
     }
 
     const workerScript = join(tempDir, 'bundle', 'index.js');
-    worker = await startDevWorker(wrangler.unstable_dev, tempDir, workerScript, config);
+    worker = await startDevWorker(wrangler, tempDir, workerScript, config);
 
-    const res = await fetch(`http://127.0.0.1:${worker.port}/index.html`, { signal: AbortSignal.timeout(15000) });
+    const res = await fetch(new URL('/index.html', worker.url), { signal: AbortSignal.timeout(15000) });
     assert.equal(res.status, 200);
     const html = await res.text();
 

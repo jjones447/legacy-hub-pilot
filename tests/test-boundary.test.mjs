@@ -107,6 +107,8 @@ test('package and CI choose units; runtime has its own explicit command', () => 
   assert.equal(pkg.scripts['test:unit'], pkg.scripts.test);
   assert.equal(pkg.scripts['test:runtime'], 'node scripts/run-tests.mjs runtime');
   assert.equal(pkg.devDependencies.wrangler, '4.162.0');
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.equal(lock.packages['node_modules/wrangler'].version, pkg.devDependencies.wrangler);
   const workflow = read('.github/workflows/tests.yml');
   assert.match(workflow, /run: npm run test:unit/);
   assert.match(workflow, /runtime NOT RUN/);
@@ -137,7 +139,9 @@ test('runtime opt-in precedes tooling and cleanup registration precedes startup'
 test('runtime source uses a separate local fixture config and allowlisted site assets', () => {
   const harness = read(`tests/${RUNTIME_TEST}`);
   assert.match(harness, /'legacy-runtime-fixture', '--local', '--config', config/);
-  assert.match(harness, /local: true/);
+  assert.match(harness, /remote: false/);
+  assert.match(harness, /signal: assets\.signal/);
+  assert.match(harness, /assets\.abort\(\);\s+await runtime\.dispose\(\)/);
   assert.match(harness, /00000000-0000-4000-8000-000000000001/);
   assert.match(harness, /buildSite\(rootDir, join\(tempDir, 'assets'\)\)/);
   assert.doesNotMatch(harness, /directory: rootDir|--remote|dab02f78|3c06c3cb|42be536c/);
