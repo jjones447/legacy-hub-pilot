@@ -48,7 +48,7 @@
         <li><strong>Find a person:</strong> Open <strong>People &amp; access</strong>, choose Caregivers or Staff &amp; admins, then search. Check the name and contact details before editing. Only admins manage staff access; adding staff does not send an invitation.</li>
         <li><strong>Review a request:</strong> Open an item in <strong>Alerts</strong> and check its linked caregiver. Viewing a request does not complete it. A contact entry records an interaction; it does not send a message.</li>
         <li><strong>Manage an event:</strong> In <strong>Events</strong>, create a draft or edit an existing event. Check its date, time and registration destination. Publish only when approved, then check the <a href="events.html">public Events page</a>.</li>
-        <li><strong>Change website wording:</strong> When assisted editing is available, open <strong>Legacy Assistant</strong>, turn on <strong>Guided modification</strong> and describe the page and wording. Read the complete preview before confirming once. <strong>Site content</strong> offers direct wording edits; its save changes published content immediately.</li>
+        <li><strong>Change website wording:</strong> When assisted editing is available, open <strong>Legacy Assistant</strong>, turn on <strong>Guided modification</strong> select the published section and enter the exact new wording in the JSON format shown there. Read the complete preview before confirming once. <strong>Site content</strong> offers direct wording edits; its save changes published content immediately.</li>
         <li><strong>Check a result:</strong> Reopen the intended record or page and check <strong>Change log</strong>. If a save or confirmation is unclear, stop and ask the administrator to check it before retrying or using Undo.</li>
       </ul>
       <h3 class="mt-16">Explain the caregiver view</h3>
@@ -70,20 +70,21 @@
           <h3 id="staffAssistantHeading">Legacy Assistant · browser chat</h3>
           <button type="button" id="staffAssistantClose" class="staff-assistant-close">Close assistant</button>
         </div>
-        <p id="staffAssistantHelp" class="small staff-assistant-help">Ask a question, talk through an idea, or just say hello. Conversation does not change records or the website. Turn on Guided modification when you want an edit preview. Slack is a separate conversation.</p>
+        <p id="staffAssistantHelp" class="small staff-assistant-help">Ask about the Legacy site or a Staff task. Answers link to their sources when available. Turn on Guided modification to preview an edit. Only confirmation applies the change. Slack is a separate conversation.</p>
         <label class="small staff-assistant-help"><input type="checkbox" id="chatGuidedMode" aria-controls="chatAdvancedTargeting"> Guided modification — preview a specific change</label>
         <details id="chatAdvancedTargeting" class="chat-advanced-targeting" hidden>
-          <summary class="small muted">Advanced targeting (optional)</summary>
+          <summary class="small muted">Target and change format</summary>
           <div class="chat-area-bar">
             <label for="chatAreaSelect" class="chat-area-label">Area:</label>
             <select id="chatAreaSelect" class="chat-area-select">
-              <option value="auto" selected>Auto-detect from message (default)</option>
+              <option value="auto" selected>Content or form</option>
               <option value="content">Content</option>
               <option value="grant">Grant</option>
               <option value="caregiver">Caregiver</option>
               <option value="event">Event</option>
             </select>
           </div>
+          <p class="small staff-assistant-help">Select the item to change. For content, enter the fields to replace, for example <code>{"heading":"New heading"}</code>. For a selected record, enter the operation and fields, for example <code>{"operation":"update","payload":{"title":"New event title"}}</code>. Review the preview before you confirm.</p>
         </details>
         <div class="chat-body" id="chatBody">
           <div class="chat-empty-state" id="chatEmptyState">Hi! What would you like to talk about?</div>
@@ -349,7 +350,7 @@
 
 <script src="app.js?v=5bcdc04b03f4"></script>
 <script src="nav-v2.js"></script>
-<script src="staff.js?v=4c3ef487332e"></script>
+<script src="staff.js?v=59733d1f0cd9"></script>
 </body>
 </html>
 

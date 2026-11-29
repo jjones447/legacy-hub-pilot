@@ -2340,9 +2340,12 @@ function initStaffChatTargets() {
   const guided = document.getElementById('chatGuidedMode');
   guided?.addEventListener('change', () => {
     const targeting = document.getElementById('chatAdvancedTargeting');
-    if (targeting) targeting.hidden = !guided.checked;
+    if (targeting) {
+      targeting.hidden = !guided.checked;
+      targeting.open = guided.checked;
+    }
     const input = document.getElementById('chatInput');
-    if (input) input.placeholder = guided.checked ? 'Describe the change you want…' : 'Message Legacy Assistant…';
+    if (input) input.placeholder = guided.checked ? 'Enter the exact change as JSON…' : 'Message Legacy Assistant…';
   });
   const area = document.getElementById('chatAreaSelect');
   if (!area) return;
@@ -2798,6 +2801,7 @@ window.agentSend = async function () {
     return;
   }
 
+  const localDraft = text.startsWith('{');
   const areaSelect = document.getElementById('chatAreaSelect');
   const selectedArea = areaSelect ? areaSelect.value : 'auto';
 
@@ -2821,6 +2825,13 @@ window.agentSend = async function () {
       if (selectedArea === 'auto') {
         effectiveArea = contentItem.id.startsWith('ps_form.') ? 'form' : 'content';
       }
+    } else if (localDraft) {
+      const botDiv = document.createElement('div');
+      botDiv.className = 'msg bot';
+      botDiv.textContent = 'Select a published item first. Nothing has been drafted.';
+      body.appendChild(botDiv);
+      body.scrollTop = body.scrollHeight;
+      return;
     } else if (agentWebJobsEnabled) {
       const mentionsOtherTarget = /\b(?:about|programs?|membership|grant|coaching|memory\s+socials?|support\s+group|resources?|faq|partners?|journey|values|story|footer|phone|contact|event|caregiver|workshop)\b/i.test(text);
       const matchesHomeHero = (selectedArea === 'auto' || selectedArea === 'content')
@@ -2893,7 +2904,7 @@ window.agentSend = async function () {
 
   // Reserve synchronously before the FIRST await. A second Enter returns at the
   // entry guard without clearing its text, generating another ID, or posting.
-  const webJobLifecycle = agentWebJobsEnabled;
+  const webJobLifecycle = agentWebJobsEnabled && !localDraft;
   agentWebJobPending = true;
   const jobDeadline = webJobLifecycle ? Date.now() + 60000 : null;
   let ordinaryPendingNode = null;
@@ -2924,7 +2935,7 @@ window.agentSend = async function () {
     const created = webJobLifecycle ? await webJobJson(draftPath, draftRequest, jobDeadline) : null;
     const res = created ? created.response : await fetch(draftPath, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...(localDraft ? { 'X-Legacy-Draft-Mode': 'local' } : {}) },
       body: JSON.stringify(draftRequest)
     });
 

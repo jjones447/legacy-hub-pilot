@@ -1,11 +1,12 @@
-// Slice 07 tests — Site-builder agent editing loop v0.
+import {postWithInertProvider as postAgent} from './fixtures/inert-agent-provider.mjs';
+// Slice 07 tests â€” Site-builder agent editing loop v0.
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import vm from 'node:vm';
-import { onRequestGet as getAgent } from '../functions/api/agent/[[path]].js';
-import { postAgentFixture as postAgent } from './helpers/confirmed-agent.mjs';
+import { onRequestGet as getAgent, onRequestPost as postRealAgent } from '../functions/api/agent/[[path]].js';
+import { setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
 import { getPublishedSections, _resetContentCache } from '../functions/_content.mjs';
 
 const SCHEMA_1 = readFileSync(new URL('../schema/0001_init.sql', import.meta.url), 'utf8');
@@ -202,6 +203,40 @@ beforeEach(() => {
   };
 });
 
+test('verified local page draft preserves untouched copy and requires its exact preview to publish', async () => {
+  raw.exec(readFileSync(new URL('../schema/0010_page_section_forms.sql', import.meta.url), 'utf8'));
+  const id = 'ps_form.membership';
+  const original = { section_key: 'form.membership', heading: 'Join', privacy_line: 'Keep this copy' };
+  raw.prepare("INSERT INTO content_item (id,type_id,data,status,updated_by) VALUES (?,'page_section',?,'published','seed')")
+    .run(id, JSON.stringify(original));
+  const data = {};
+  setVerifiedAccessStaffActor(data, 'staff@example.test');
+  const localEnv = { LEGACY_DB: env.LEGACY_DB, ASSISTANT_WEB_JOBS_ENABLED: '1' };
+  for (const key of ['AI', 'AGENT_MAPPER_BACKEND', 'EMP_LLM_GATEWAY_URL', 'ASSISTANT_WEB_JOB_TRANSPORT']) {
+    Object.defineProperty(localEnv, key, { get() { assert.fail('Local draft accessed ' + key); } });
+  }
+  const post = (path, body, actor = data) => postRealAgent({
+    request: new Request('https://hub.test/api/agent/' + path, {
+      method: 'POST', headers: { 'X-Legacy-Draft-Mode': 'local' }, body: JSON.stringify(body),
+    }),
+    data: actor, env: localEnv,
+  });
+  const draft = { target_id: id, type_id: 'page_section', request: '{"heading":"Join us"}' };
+  assert.equal((await post('draft', draft, {})).status, 403);
+  assert.equal((await post('draft', { ...draft, request: '{"section_key":"home.hero"}' })).status, 400);
+  const result = await (await post('draft', draft)).json();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.draft.status, 'draft');
+  assert.deepEqual(result.confirmation_preview, { before: original, after: { ...original, heading: 'Join us' } });
+  const readPublished = () => JSON.parse(raw.prepare('SELECT data FROM content_item WHERE id=?').get(id).data);
+  assert.deepEqual(readPublished(), original);
+  const confirm = { draft_id: result.draft_id, preview_version: result.preview_version };
+  assert.equal((await post('confirm', { ...confirm, preview_version: 'wrong' })).status, 409);
+  assert.equal((await post('confirm', confirm)).status, 200);
+  assert.deepEqual(readPublished(), { ...original, heading: 'Join us' });
+  assert.equal(raw.prepare("SELECT actor FROM audit_log WHERE entity_id=? AND action='content_item.publish'").get(id).actor, 'staff@example.test');
+});
+
 test('POST /api/agent/draft maps NL request to draft and returns preview', async () => {
   const req = new Request('http://localhost/api/agent/draft', {
     method: 'POST',
@@ -265,7 +300,7 @@ for (const [name, envelope, accepted] of [
   ['refusal', { refusal: 'Out of scope' }, false],
   ['schema-invalid change', { change: { title: 123 } }, false]
 ]) {
-  test(`native content object ${name} retains schema validation and preview-only writes`, async () => {
+  test(`inert native content object ${name} retains schema validation and preview-only writes`, async () => {
     let calls = 0;
     const nativeEnv = { ...env, AGENT_MAPPER_BACKEND: undefined,
       AI: { run: async () => { calls++; return { response: envelope }; } } };
@@ -298,7 +333,7 @@ test('POST /api/agent/confirm requires staff identity and publishes + audits', a
     VALUES ('ci_test_draft', 'resource', '{"title":"Helpline","description":"988","category":"crisis"}', 'draft', 'access_staff:staff@example.org')
   `).run();
 
-  // Missing draft_id -> 400 (staff_id is no longer required — actor comes from identity)
+  // Missing draft_id -> 400 (staff_id is no longer required â€” actor comes from identity)
   const reqFail = new Request('http://localhost/api/agent/confirm', {
     method: 'POST',
     body: JSON.stringify({})
@@ -381,7 +416,7 @@ test('GET /api/agent/drafts returns list of pending drafts only', async () => {
   assert.equal(data.drafts[0].id, 'ci_draft_1');
 });
 
-test('gateway client returns graceful refusal when EMP_LLM_GATEWAY_URL is unset', async () => {
+test('inert gateway protocol returns graceful refusal when EMP_LLM_GATEWAY_URL is unset', async () => {
   const req = new Request('http://localhost/api/agent/draft', {
     method: 'POST',
     body: JSON.stringify({
@@ -395,13 +430,13 @@ test('gateway client returns graceful refusal when EMP_LLM_GATEWAY_URL is unset'
   };
 
   const res = await postAgent({ request: req, env: noGatewayEnv });
-  assert.equal(res.status, 200);
+  assert.equal(res.status, 503);
   const data = await res.json();
   assert.equal(data.ok, false);
-  assert.equal(data.refusal, 'inference unavailable — gateway not configured');
+  assert.equal(data.code, 'free_ai_unavailable');
 });
 
-test('gateway client POSTs OpenAI-shaped request to EMP_LLM_GATEWAY_URL and parses tool_calls', async () => {
+test('inert gateway protocol POSTs OpenAI-shaped request to EMP_LLM_GATEWAY_URL and parses tool_calls', async () => {
   const originalFetch = globalThis.fetch;
 
   let fetchCalled = false;
@@ -479,7 +514,7 @@ test('gateway client POSTs OpenAI-shaped request to EMP_LLM_GATEWAY_URL and pars
   }
 });
 
-test('gateway client handles refuse_request tool call from gateway', async () => {
+test('inert gateway protocol handles refuse_request tool call from gateway', async () => {
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (url, options) => {

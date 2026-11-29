@@ -1,3 +1,4 @@
+import {postWithInertProvider as postAgent} from './fixtures/inert-agent-provider.mjs';
 // Tests for LEGACY-D7-GOVERNED-DATA-CHANGES-S1 (Issue #103)
 // Governed assistant drafts, previews, and confirms workflow data changes (grants and caregivers).
 
@@ -5,10 +6,10 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { onRequestGet as getAgent } from '../functions/api/agent/[[path]].js';
-import { postAgentFixture as postAgent, captureSeededPreview } from './helpers/confirmed-agent.mjs';
+import { onRequestGet as getAgent, onRequestPost as postRealAgent } from '../functions/api/agent/[[path]].js';
+import { captureSeededPreview } from './helpers/confirmed-agent.mjs';
 import * as caregiversDomain from '../functions/_lib/domain/caregivers.js';
-import { draftOwner } from '../functions/_lib/agent-confirmation.mjs';
+import { draftOwner, setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
 import * as grantsDomain from '../functions/_lib/domain/grants.js';
 import * as eventsDomain from '../functions/_lib/domain/events.js';
 import { onRequestPost as postGrants } from '../functions/api/grants/[[path]].js';
@@ -162,6 +163,32 @@ beforeEach(() => {
   };
 });
 
+test('verified typed caregiver change previews locally and applies only with the returned version', async () => {
+  const localEnv = { LEGACY_DB: env.LEGACY_DB, ASSISTANT_WEB_JOBS_ENABLED: '1' };
+  for (const key of ['AI', 'AGENT_MAPPER_BACKEND', 'EMP_LLM_GATEWAY_URL', 'ASSISTANT_WEB_JOB_TRANSPORT']) {
+    Object.defineProperty(localEnv, key, { get() { assert.fail('Local draft accessed ' + key); } });
+  }
+  const data = {};
+  setVerifiedAccessStaffActor(data, 'staff@example.test');
+  const post = (action, body) => postRealAgent({
+    request: new Request('https://hub.test/api/agent/change/' + action, {
+      method: 'POST', headers: { 'X-Legacy-Draft-Mode': 'local' }, body: JSON.stringify(body),
+    }),
+    env: localEnv, data,
+  });
+  const body = { area: 'caregiver', target_id: 'cg_test_1' };
+  assert.equal((await post('draft', { ...body, request: '{"payload":[]}' })).status, 400);
+  const request = JSON.stringify({ operation: 'update', payload: { first_name: 'Updated' } });
+  const result = await (await post('draft', { ...body, request })).json();
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.match(result.preview_version, /^[0-9a-f]{64}$/);
+  const name = () => raw.prepare("SELECT first_name FROM caregiver WHERE id='cg_test_1'").get().first_name;
+  assert.equal(name(), 'Maria');
+  assert.equal((await post('confirm', { change_id: result.change_id })).status, 409);
+  assert.equal((await post('confirm', { change_id: result.change_id, preview_version: result.preview_version })).status, 200);
+  assert.equal(name(), 'Updated');
+});
+
 test('Grant: draft stores a preview and writes nothing to domain tables', async () => {
   const req = new Request('http://localhost/api/agent/change/draft', {
     method: 'POST',
@@ -203,7 +230,7 @@ for (const [name, envelope, accepted] of [
   ['refusal', { refusal: 'Out of scope' }, false],
   ['invalid transition', { change: { operation: 'close', payload: { outcome: 'Premature close' } } }, false]
 ]) {
-  test(`native grant object ${name} retains domain validation and preview-only writes`, async () => {
+  test(`inert native grant object ${name} retains domain validation and preview-only writes`, async () => {
     const beforeGrant = raw.prepare('SELECT * FROM grant_application WHERE id = 1').get();
     const beforeCaregiver = raw.prepare('SELECT * FROM caregiver WHERE id = ?').get('cg_test_1');
     let calls = 0;
