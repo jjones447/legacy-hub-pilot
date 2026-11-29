@@ -118,23 +118,21 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
 
   const tempDir = mkdtempSync(join(os.tmpdir(), 'wrangler-workerd-test-'));
   let worker = null;
+  let assetWatchers = new AbortController();
   async function stopWorker() {
     const owned = worker;
     worker = null; // A failed stop has unknown effect; do not automatically retry it in after().
-    if (owned) await owned.stop();
+    try {
+      if (owned) await owned.stop();
+    } finally {
+      assetWatchers.abort();
+    }
   }
 
   // Register before startup. On unknown startup/stop outcome retain the exact scratch
   // directory for diagnosis; never enumerate/close unrelated process handles or delete it.
   t.diagnostic(`Owned synthetic runtime scratch retained: ${tempDir}`);
-  const assetWatchers = new AbortController();
-  t.after(async () => {
-    try {
-      await stopWorker();
-    } finally {
-      assetWatchers.abort();
-    }
-  });
+  t.after(stopWorker);
 
   const config = join(tempDir, 'wrangler.json');
   writeFileSync(config, JSON.stringify({
@@ -200,6 +198,7 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
     }
 
     const workerScript = join(tempDir, 'bundle', 'index.js');
+    assetWatchers = new AbortController();
     worker = await startDevWorker(wrangler.unstable_dev, tempDir, workerScript, config, assetWatchers.signal);
 
     const res = await fetch(`http://127.0.0.1:${worker.port}/index.html`, { signal: AbortSignal.timeout(15000) });
