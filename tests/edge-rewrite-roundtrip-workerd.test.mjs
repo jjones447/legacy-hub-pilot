@@ -89,7 +89,7 @@ function buildWorkerBundle(tempDir, cli) {
   return join(bundleDir, 'index.js');
 }
 
-async function startDevWorker(unstable_dev, tempDir, workerScript, config) {
+async function startDevWorker(unstable_dev, tempDir, workerScript, config, assetSignal) {
   return await unstable_dev(workerScript, {
     config,
     local: true,
@@ -104,7 +104,8 @@ async function startDevWorker(unstable_dev, tempDir, workerScript, config) {
       disableDevRegistry: true,
       disableExperimentalWarning: true,
       enablePagesAssetsServiceBinding: {
-        directory: join(tempDir, 'assets')
+        directory: join(tempDir, 'assets'),
+        signal: assetSignal
       }
     }
   });
@@ -126,7 +127,14 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
   // Register before startup. On unknown startup/stop outcome retain the exact scratch
   // directory for diagnosis; never enumerate/close unrelated process handles or delete it.
   t.diagnostic(`Owned synthetic runtime scratch retained: ${tempDir}`);
-  t.after(stopWorker);
+  const assetWatchers = new AbortController();
+  t.after(async () => {
+    try {
+      await stopWorker();
+    } finally {
+      assetWatchers.abort();
+    }
+  });
 
   const config = join(tempDir, 'wrangler.json');
   writeFileSync(config, JSON.stringify({
@@ -137,7 +145,7 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
   buildSite(rootDir, join(tempDir, 'assets'));
   setupDatabase(tempDir, wrangler.cli, config);
   const workerScript = buildWorkerBundle(tempDir, wrangler.cli);
-  worker = await startDevWorker(wrangler.unstable_dev, tempDir, workerScript, config);
+  worker = await startDevWorker(wrangler.unstable_dev, tempDir, workerScript, config, assetWatchers.signal);
 
   const baseUrl = `http://127.0.0.1:${worker.port}`;
   const pages = getPagesWithDataCs();
@@ -192,7 +200,7 @@ test('round-trip workerd: edge rewrite on real workerd runtime matches committed
     }
 
     const workerScript = join(tempDir, 'bundle', 'index.js');
-    worker = await startDevWorker(wrangler.unstable_dev, tempDir, workerScript, config);
+    worker = await startDevWorker(wrangler.unstable_dev, tempDir, workerScript, config, assetWatchers.signal);
 
     const res = await fetch(`http://127.0.0.1:${worker.port}/index.html`, { signal: AbortSignal.timeout(15000) });
     assert.equal(res.status, 200);
