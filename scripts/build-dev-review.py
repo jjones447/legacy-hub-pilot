@@ -94,6 +94,7 @@ def build(commit, output, private_input):
         config = json.loads(routes.read_text())
         if config["include"] != ["/*"] or config["exclude"] or not worker.stat().st_size:
             raise ValueError("expected a deployable Worker and all-path middleware routes")
+        subprocess.run(["node", "tests/dev-review-runtime.mjs", str(assets)], cwd=source, check=True)
         files = {path.relative_to(assets).as_posix(): digest(path)
                  for path in sorted(assets.rglob("*")) if path.is_file()}
         if files[course["asset_path"]] != course["sha256"]:

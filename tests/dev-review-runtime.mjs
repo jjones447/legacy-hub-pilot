@@ -1,0 +1,61 @@
+// Private build smoke against the packaged module and assets. All bindings are local fixtures.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Miniflare } from 'miniflare';
+
+const assets = process.argv[2];
+const spec = JSON.parse(await readFile(new URL('../release/dev-course.json', import.meta.url)));
+const page = await readFile(join(assets, spec.page), 'utf8');
+const pdf = '/' + spec.course.asset_path;
+const fixture = new Miniflare({
+  modules: true,
+  script: await readFile(join(assets, '_worker.js'), 'utf8'),
+  compatibilityDate: '2026-07-01',
+  d1Databases: ['LEGACY_DB'],
+  r2Buckets: ['MEDIA'],
+  serviceBindings: {
+    ASSETS: async (request) => {
+      const path = new URL(request.url).pathname;
+      const files = { '/': 'index.html', '/caregiver-tools': spec.page, [pdf]: spec.course.asset_path };
+      if (!Object.hasOwn(files, path)) return new Response(null, { status: 404 });
+      const bytes = await readFile(join(assets, files[path]));
+      return new Response(bytes, { headers: { 'Content-Type': path === pdf ? 'application/pdf' : 'text/html' } });
+    },
+  },
+});
+try {
+  const db = await fixture.getD1Database('LEGACY_DB');
+  await db.prepare('CREATE TABLE content_item (id TEXT, data TEXT, status TEXT)').run();
+  await db.prepare('INSERT INTO content_item VALUES (?, ?, ?)').bind(
+    'ps_home.journey', '{"paragraph":"Synthetic published journey"}', 'published',
+  ).run();
+  for (const host of ['dev.caregiversanctuary.org', 'dev.legacy-hub-5qo.pages.dev', 'a1b2c3d4.legacy-hub-5qo.pages.dev']) {
+    const url = 'https://' + host;
+    const coursePage = await fixture.dispatchFetch(url + '/caregiver-tools');
+    assert.equal(coursePage.status, 200);
+    assert.equal(coursePage.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+    assert.equal(await coursePage.text(), page);
+    const health = await fixture.dispatchFetch(url + '/api/health');
+    assert.equal((await health.json()).d1, true);
+    for (const path of ['/staff', '/api/staff/followups', '/api/portal/verify']) {
+      assert.equal((await fixture.dispatchFetch(url + path)).status, 403);
+    }
+    assert.equal((await fixture.dispatchFetch(url + '/api/intake', { method: 'POST' })).status, 403);
+  }
+  const home = await fixture.dispatchFetch('https://dev.caregiversanctuary.org/');
+  assert.equal(home.status, 200);
+  assert.match(await home.text(), /Synthetic published journey/);
+  const original = await fixture.dispatchFetch('https://dev.caregiversanctuary.org' + pdf);
+  assert.equal(original.status, 200);
+  assert.equal(original.headers.get('X-Robots-Tag'), 'noindex, nofollow');
+  const bytes = Buffer.from(await original.arrayBuffer());
+  assert.equal(bytes.length, spec.course.size);
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), spec.course.sha256);
+  const remaining = await db.prepare('SELECT id, data, status FROM content_item').all();
+  assert.deepEqual(remaining.results, [{id: 'ps_home.journey', data: '{"paragraph":"Synthetic published journey"}', status: 'published'}]);
+  console.log('Dev review Worker, original media and read-only fixture checks passed.');
+} finally {
+  await fixture.dispose();
+}
