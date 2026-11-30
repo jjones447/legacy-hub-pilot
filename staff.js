@@ -121,7 +121,8 @@ async function searchCaregivers(offset = 0) {
   const q = document.getElementById('caregiverSearchQuery')?.value?.trim() || '';
   const segment = document.getElementById('caregiverSearchSegment')?.value?.trim() || '';
   const status = document.getElementById('caregiverSearchStatus')?.value?.trim() || '';
-  const personType = document.getElementById('caregiverSearchType')?.value?.trim() || '';
+  const typeFilter = document.getElementById('caregiverSearchType');
+  const personType = typeFilter?.disabled ? '' : typeFilter?.value || '';
 
   const params = new URLSearchParams();
   if (q) params.set('q', q);
@@ -135,6 +136,14 @@ async function searchCaregivers(offset = 0) {
     const res = await fetch(`/api/staff/caregivers?${params.toString()}`);
     const data = await res.json();
     if (epoch !== caregiverSearchEpoch) return;
+    const supportsCaregiverType = data.supportsCaregiverType === true;
+    if (typeFilter) {
+      typeFilter.hidden = !supportsCaregiverType;
+      typeFilter.disabled = !supportsCaregiverType;
+      if (!supportsCaregiverType) typeFilter.value = '';
+    }
+    const typeHeading = document.getElementById('caregiverTypeHeading');
+    if (typeHeading) typeHeading.hidden = !supportsCaregiverType;
     if (!res.ok || !data.ok) throw new Error(data.error || 'Failed to search caregivers');
 
     const body = document.getElementById('caregiverSearchResultsBody');
@@ -182,7 +191,7 @@ async function searchCaregivers(offset = 0) {
           <tr>
             <td data-label="Person"><strong>${name}</strong></td>
             <td data-label="Contact"><span class="small">${contact}</span></td>
-            <td data-label="Caregiver?"><span class="small">${caregiverLabel}</span></td>
+            ${supportsCaregiverType ? `<td data-label="Caregiver?"><span class="small">${caregiverLabel}</span></td>` : ''}
             <td data-label="Record status"><span class="badge ${statusBadge}">${escapeHtml(cg.status || 'unknown')}</span></td>
             <td data-label="Segments"><span class="small muted">${segmentsStr || 'None'}</span></td>
             <td data-label="Actions"><button type="button" class="btn btn-sm btn-outline" data-action="view-caregiver" data-caregiver-id="${escapeHtml(cg.id)}" aria-label="Open or edit caregiver: ${name}">Open/Edit</button></td>
@@ -1119,14 +1128,14 @@ async function viewCaregiver(id) {
               <input type="text" name="relationship" value="${escapeHtml(p.relationship || '')}" class="form-input-compact">
             </div>
           </div>
-          <div class="field mb-8">
+          ${Object.hasOwn(p, 'is_caregiver') ? `<div class="field mb-8">
             <label class="form-label-small" for="editIsCaregiver">Caregiver?</label>
             <select name="is_caregiver" id="editIsCaregiver" class="form-input-compact" data-current="${escapeHtml(p.is_caregiver || '')}">
               <option value="" ${!p.is_caregiver ? 'selected' : ''}>Not yet identified</option>
               <option value="yes" ${p.is_caregiver === 'yes' ? 'selected' : ''}>Yes, a caregiver</option>
               <option value="no" ${p.is_caregiver === 'no' ? 'selected' : ''}>No, not a caregiver</option>
             </select>
-          </div>
+          </div>` : ''}
           <div class="field mb-8">
             <label class="form-label-small">Segments (comma-separated):</label>
             <input type="text" name="segment_tags" value="${escapeHtml(segmentTagsFormVal)}" class="form-input-compact" placeholder="e.g. dementia, elder_care">

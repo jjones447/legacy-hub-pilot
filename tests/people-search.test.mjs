@@ -3,6 +3,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { fixture } from './helpers/people-add-fixture.mjs';
 import * as caregivers from '../functions/_lib/domain/caregivers.js';
 
 const schema = name => readFileSync(new URL(`../schema/${name}`, import.meta.url), 'utf8');
@@ -60,7 +61,7 @@ test('the console says People, offers the Type filter and shows Caregiver? per p
   const type = html.match(/<select id="caregiverSearchType"[\s\S]*?<\/select>/)?.[0] || '';
   assert.deepEqual([...type.matchAll(/<option value="([^"]*)">([^<]+)<\/option>/g)].map(m => `${m[1]}=${m[2]}`),
     ['=All people', 'yes=Caregivers', 'no=Not caregivers', 'unknown=Not yet identified']);
-  assert.match(html, /<th>Person<\/th><th>Contact<\/th><th>Caregiver\?<\/th>/);
+  assert.match(html, /<th>Person<\/th><th>Contact<\/th><th id="caregiverTypeHeading" hidden>Caregiver\?<\/th>/);
   assert.match(js, /if \(personType\) params\.set\('caregiver', personType\);/);
   assert.match(js, /cg\.is_caregiver === 'yes' \? 'Yes' : cg\.is_caregiver === 'no' \? 'No' : 'Not yet identified'/);
   // Only a changed marker is sent, so ordinary edits never depend on the new column.
@@ -72,4 +73,35 @@ test('the search route filters by Type and refuses unknown values', () => {
   assert.match(route, /if \(caregiverType === 'yes' \|\| caregiverType === 'no'\) \{\s*conditions\.push\(`c\.is_caregiver = \?`\);/);
   assert.match(route, /caregiverType === 'unknown'\) \{\s*conditions\.push\(`c\.is_caregiver IS NULL`\);/);
   assert.match(route, /caregiver must be yes, no or unknown/);
+});
+
+test('People search and edits work across migration 0021', async t => {
+  const f = fixture();
+  t.after(f.close);
+  const search = query => f.call('/api/staff/caregivers' + query);
+  const patch = body => f.call('/api/staff/caregiver/p1', { method: 'PATCH', body });
+
+  assert.equal((await (await search('')).json()).supportsCaregiverType, false);
+  f.raw.exec("INSERT INTO caregiver(id, first_name) VALUES ('p1','Pat')");
+  assert.equal((await (await search('?q=Pat')).json()).total, 1);
+  assert.equal((await search('?caregiver=invalid')).status, 400);
+  for (const value of ['yes', 'no', 'unknown']) {
+    const response = await search('?caregiver=' + value);
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).supportsCaregiverType, false);
+  }
+  assert.equal((await patch({ first_name: 'Rejected', is_caregiver: 'yes' })).status, 409);
+  assert.equal(f.raw.prepare("SELECT first_name FROM caregiver WHERE id='p1'").get().first_name, 'Pat');
+  assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM audit_log').get().n, 0);
+  assert.equal((await patch({ first_name: 'Sam' })).status, 200);
+  assert.equal(f.raw.prepare('SELECT COUNT(*) n FROM audit_log').get().n, 1);
+
+  f.raw.exec(schema('candidates/0021_caregiver_identity.sql'));
+  assert.equal((await (await search('?q=absent')).json()).supportsCaregiverType, true);
+  for (const marker of [null, 'yes', 'no']) {
+    const saved = await patch({ is_caregiver: marker });
+    assert.equal(saved.status, 200);
+    const result = await (await search('?caregiver=' + (marker || 'unknown'))).json();
+    assert.deepEqual(result.caregivers.map(c => [c.first_name, c.is_caregiver]), [['Sam', marker]]);
+  }
 });
