@@ -66,11 +66,31 @@ def build(commit, output, private_input):
         (source / "dist").rename(assets)
         routes = assets / "_routes.json"
         worker = assets / "_worker.js"
+        # Use Wrangler's ESM output directory. Its deprecated --outfile emits
+        # a multipart upload envelope, which is not a deployable _worker.js.
+        compiled = work / "compiled"
         subprocess.run([
             "node", "node_modules/wrangler/bin/wrangler.js", "pages", "functions", "build", "functions",
-            "--outfile", str(worker), "--output-routes-path", str(routes),
+            "--outdir", str(compiled), "--output-routes-path", str(routes),
             "--build-output-directory", str(assets), "--compatibility-date", "2026-07-01",
         ], cwd=source, check=True)
+        (compiled / "index.js").rename(source / "release/pages.mjs")
+        public_paths = {"/"}
+        for asset in assets.rglob("*"):
+            if not asset.is_file() or asset.name.startswith("_") or asset.name == "staff.html":
+                continue
+            path = "/" + asset.relative_to(assets).as_posix()
+            public_paths.add(path)
+            if path.endswith(".html"):
+                public_paths.update([path[:-5], path[:-5] + "/"])
+        (source / "release/public-paths.json").write_text(json.dumps(sorted(public_paths)))
+        subprocess.run([
+            "node_modules/.bin/esbuild", "release/dev-review-worker.mjs", "--bundle",
+            "--format=esm", "--platform=browser", "--target=es2022", f"--outfile={worker}",
+        ], cwd=source, check=True)
+        # Parse the real delivered module before constructing its manifest.
+        with worker.open("rb") as module:
+            subprocess.run(["node", "--input-type=module", "--check"], stdin=module, check=True)
         config = json.loads(routes.read_text())
         if config["include"] != ["/*"] or config["exclude"] or not worker.stat().st_size:
             raise ValueError("expected a deployable Worker and all-path middleware routes")
