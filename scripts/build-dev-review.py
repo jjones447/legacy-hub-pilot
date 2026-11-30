@@ -39,12 +39,15 @@ def build(commit, output, private_input):
         raise ValueError("choose a new output directory outside the checkout")
 
     # Keep the private input and partial builds in a private, disposable snapshot.
-    # A fresh clone also excludes ignored or untracked files from the site allowlist.
+    # A Git archive excludes ignored or untracked files from the site allowlist.
     with tempfile.TemporaryDirectory(prefix=".dev-review-", dir=output.parent) as temp:
         work = Path(temp)
         source = work / "source"
-        git("clone", "--quiet", "--local", "--no-checkout", str(ROOT), str(source))
-        git("checkout", "--quiet", "--detach", commit, cwd=source)
+        source.mkdir()
+        archive = work / "source.tar"
+        git("archive", "--format=tar", "--output", str(archive), commit)
+        subprocess.run(["tar", "-xf", str(archive), "-C", str(source)], check=True)
+        archive.unlink()
         spec = json.loads((source / "release/dev-course.json").read_text())
         course = spec["course"]
         destination = source / course["asset_path"]
@@ -77,7 +80,7 @@ def build(commit, output, private_input):
             raise ValueError("packaged course differs from the private release input")
         manifest = package / "manifest.json"
         manifest.write_text(json.dumps({
-            "source_commit": commit, "source_tree": git("rev-parse", "HEAD^{tree}", cwd=source),
+            "source_commit": commit, "source_tree": git("rev-parse", f"{commit}^{{tree}}"),
             "scope": spec["scope"], "approval": spec["approval"], "course": course,
             "template": spec["template"], "template_sha256": digest(source / "templates" / spec["template"]),
             "middleware_sha256": digest(source / "functions/_middleware.js"),
