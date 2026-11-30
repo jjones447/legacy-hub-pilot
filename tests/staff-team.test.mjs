@@ -199,12 +199,12 @@ test('staffGate refuses a deactivated person and admits an active one', async ()
   assert.equal((await res.json()).error, 'deactivated');
 });
 
-test('staffGate never locks staff out on a missing table, a missing database, or a service token', async () => {
+test('staffGate requires a verifiable human staff record', async () => {
   const bare = new DatabaseSync(':memory:');
   bare.exec(SCHEMA_1); // no 0011
-  assert.equal(await staffGate({ LEGACY_DB: d1(bare) }, { email: ADMIN }), null);
-  assert.equal(await staffGate({}, { email: ADMIN }), null);
-  assert.equal(await staffGate({ LEGACY_DB: db }, { common_name: 'svc-token' }), null);
+  assert.equal((await staffGate({ LEGACY_DB: d1(bare) }, { email: ADMIN })).status, 403);
+  assert.equal((await staffGate({}, { email: ADMIN })).status, 403);
+  assert.equal((await staffGate({ LEGACY_DB: db }, { common_name: 'svc-token' })).status, 403);
 });
 
 test('only an active admin can change staff records', async () => {

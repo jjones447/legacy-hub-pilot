@@ -422,48 +422,36 @@ export async function onRequestPost({ request, env }) {
 
     // 1. POST /api/staff/followup/:id/resolve
     if (pathSegments.length === 5 && pathSegments[2] === 'followup' && pathSegments[4] === 'resolve') {
-      const id = parseInt(pathSegments[3], 10);
-      if (isNaN(id)) {
+      const id = Number(pathSegments[3]);
+      if (!/^\d+$/.test(pathSegments[3]) || !Number.isSafeInteger(id) || id < 1) {
         return json({ ok: false, error: 'invalid followup id' }, 400);
       }
-
-      const actor = getActor(request, env);
-
-      // Fetch followup status
-      const followup = await env.LEGACY_DB.prepare(`
-        SELECT status, caregiver_id FROM followup WHERE id = ?
-      `).bind(id).first();
-
-      if (!followup) {
-        return json({ ok: false, error: 'followup not found' }, 404);
+      if (request.headers.get('Origin') !== url.origin ||
+          ![null, 'same-origin'].includes(request.headers.get('Sec-Fetch-Site'))) {
+        return json({ ok: false, error: 'Refresh the staff page before reviewing this item.' }, 403);
       }
-
-      if (followup.status !== 'open') {
-        return json({ ok: false, error: `cannot resolve from status ${followup.status}` }, 409);
+      if ((request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
+        return json({ ok: false, error: 'Use a JSON review decision.' }, 415);
       }
-
-      const body = await request.json().catch(() => ({}));
-      const targetStatus = body.status || 'done';
+      const body = await request.json().catch(() => null);
+      const targetStatus = body?.status;
       if (!['done', 'dismissed'].includes(targetStatus)) {
         return json({ ok: false, error: "status must be 'done' or 'dismissed'" }, 400);
       }
 
-      // Status and its original audit must commit together or not at all.
-      await env.LEGACY_DB.batch([
-        env.LEGACY_DB.prepare(`
-          UPDATE followup SET status = ? WHERE id = ?
-        `).bind(targetStatus, id),
+      const [update] = await env.LEGACY_DB.batch([
+        env.LEGACY_DB.prepare("UPDATE followup SET status = ? WHERE id = ? AND status = 'open'")
+          .bind(targetStatus, id),
         env.LEGACY_DB.prepare(`
           INSERT INTO audit_log (actor, action, entity, entity_id, before_json, after_json)
-          VALUES (?, 'followup.resolve', 'followup', ?, ?, ?)
-        `).bind(
-          actor,
-          id.toString(),
-          JSON.stringify({ status: followup.status }),
-          JSON.stringify({ status: targetStatus })
-        )
+          SELECT ?, 'followup.resolve', 'followup', ?, ?, ? WHERE changes() = 1
+        `).bind(getActor(request, env), String(id), JSON.stringify({ status: 'open' }), JSON.stringify({ status: targetStatus })),
       ]);
-
+      if (!update.meta.changes) {
+        const row = await env.LEGACY_DB.prepare('SELECT status FROM followup WHERE id = ?').bind(id).first();
+        return row ? json({ ok: false, error: `cannot resolve from status ${row.status}` }, 409)
+          : json({ ok: false, error: 'followup not found' }, 404);
+      }
       return json({ ok: true });
     }
 

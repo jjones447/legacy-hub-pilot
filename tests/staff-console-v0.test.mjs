@@ -16,7 +16,7 @@ function d1(db) {
       db.exec('BEGIN');
       try {
         const results = [];
-        for (const statement of statements) results.push(await statement.run());
+        for (const statement of statements) results.push({ meta: await statement.run() });
         db.exec('COMMIT');
         return results;
       } catch (error) {
@@ -212,13 +212,7 @@ test('GET /api/staff/caregiver/:id returns 404 for unknown caregiver', async () 
 
 test('POST /api/staff/followup/:id/resolve resolves followup with audit log and actor email', async () => {
   // Seed has followup id = 1001 (open)
-  const req = mockRequest(
-    'http://localhost/api/staff/followup/1001/resolve',
-    'POST',
-    { status: 'done' },
-    { 'Cf-Access-Jwt-Assertion': 'header.eyJlbWFpbCI6InN0YWZmQGV4YW1wbGUub3JnIn0.signature' } // mock base64 email: staff@example.org
-  );
-
+  const req = followupResolveRequest('done');
   const res = await postStaff({ request: req, env });
   assert.equal(res.status, 200);
 
@@ -238,13 +232,7 @@ test('POST /api/staff/followup/:id/resolve fails with 409 for already resolved f
   // Set followup 1001 to done first
   raw.prepare(`UPDATE followup SET status = 'done' WHERE id = 1001`).run();
 
-  const req = mockRequest(
-    'http://localhost/api/staff/followup/1001/resolve',
-    'POST',
-    { status: 'done' },
-    { 'x-dev-actor': 'test_dev@example.org' }
-  );
-
+  const req = followupResolveRequest('done');
   const res = await postStaff({ request: req, env });
   assert.equal(res.status, 409);
 });
@@ -354,6 +342,7 @@ for (const refusal of ['missing before', 'malformed before', 'non-restorable', '
 
 function followupResolveRequest(status, id = '1001') {
   return mockRequest(`http://localhost/api/staff/followup/${id}/resolve`, 'POST', { status }, {
+    Origin: 'http://localhost', 'Content-Type': 'application/json',
     // Fictional handler-unit actor seam, not real Access middleware verification.
     'Cf-Access-Jwt-Assertion': 'header.eyJlbWFpbCI6InN0YWZmQGV4YW1wbGUub3JnIn0.signature'
   });
@@ -404,12 +393,41 @@ for (const status of ['done', 'dismissed']) {
   });
 }
 
-test('followup resolve preserves default done status', async () => {
-  const res = await postStaff({ request: followupResolveRequest(undefined), env });
-  assert.equal(res.status, 200);
-  assert.equal(raw.prepare('SELECT status FROM followup WHERE id = 1001').get().status, 'done');
-  const audit = raw.prepare("SELECT after_json FROM audit_log WHERE action = 'followup.resolve'").get();
-  assert.deepEqual(JSON.parse(audit.after_json), { status: 'done' });
+test('two review decisions produce one state change and matching audit', async () => {
+  // D1 serializes each batch as a transaction. Queue the local SQLite batches the same way.
+  const db = env.LEGACY_DB;
+  let tail = Promise.resolve();
+  const database = { ...db, batch(stmts) {
+    tail = tail.then(() => db.batch(stmts));
+    return tail;
+  } };
+  const responses = await Promise.all(['done', 'dismissed'].map(status =>
+    postStaff({ request: followupResolveRequest(status), env: { ...env, LEGACY_DB: database } })));
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  const final = raw.prepare('SELECT status FROM followup WHERE id = 1001').get();
+  const audits = raw.prepare("SELECT after_json FROM audit_log WHERE action = 'followup.resolve'").all();
+  assert.equal(audits.length, 1);
+  assert.equal(JSON.parse(audits[0].after_json).status, final.status);
+});
+
+test('review requires a same-origin JSON request and explicit decision', async () => {
+  const before = raw.prepare('SELECT * FROM followup WHERE id = 1001').get();
+  const audits = raw.prepare('SELECT * FROM audit_log').all();
+  for (const [body, origin, type, status] of [
+    ['{}', 'http://localhost', 'application/json', 400],
+    ['{', 'http://localhost', 'application/json', 400],
+    ['null', 'http://localhost', 'application/json', 400],
+    ['{"status":"done"}', '', 'application/json', 403],
+    ['{"status":"done"}', 'https://other.invalid', 'application/json', 403],
+    ['{"status":"done"}', 'http://localhost', 'text/plain', 415],
+  ]) {
+    const request = new Request('http://localhost/api/staff/followup/1001/resolve', {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': type }, body,
+    });
+    assert.equal((await postStaff({ request, env })).status, status);
+    assert.deepEqual(raw.prepare('SELECT * FROM followup WHERE id = 1001').get(), before);
+    assert.deepEqual(raw.prepare('SELECT * FROM audit_log').all(), audits);
+  }
 });
 
 for (const scenario of [
