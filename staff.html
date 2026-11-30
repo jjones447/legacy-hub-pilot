@@ -162,7 +162,7 @@
               <option value="general">General</option>
               <option value="qa_test">Internal QA</option>
             </select>
-            <select id="caregiverSearchType" class="staff-search-select" aria-label="Type of person">
+            <select id="caregiverSearchType" hidden disabled class="staff-search-select" aria-label="Type of person">
               <option value="">All people</option>
               <option value="yes">Caregivers</option>
               <option value="no">Not caregivers</option>
@@ -178,7 +178,7 @@
           <div id="caregiverSearchResultsContainer">
             <div class="people-results-scroll" tabindex="0" role="region" aria-label="People search results">
             <table class="data">
-              <thead><tr><th>Person</th><th>Contact</th><th>Caregiver?</th><th>Status</th><th>Segments</th><th>Actions</th></tr></thead>
+              <thead><tr><th>Person</th><th>Contact</th><th id="caregiverTypeHeading" hidden>Caregiver?</th><th>Status</th><th>Segments</th><th>Actions</th></tr></thead>
               <tbody id="caregiverSearchResultsBody">
                 <tr><td colspan="6" class="text-center muted small">Use the search box above to find people.</td></tr>
               </tbody>
@@ -351,7 +351,7 @@
 
 <script src="app.js?v=3ef1a0a42206"></script>
 <script src="nav-v2.js"></script>
-<script src="staff.js?v=fbd4ad5a3998"></script>
+<script src="staff.js?v=075c3aefc527"></script>
 </body>
 </html>
 

@@ -154,14 +154,20 @@ export async function onRequestGet({ request, env }) {
         params.push(status);
       }
 
-      // People search Type filter: caregivers, not caregivers, or not yet identified.
+      if (caregiverType && !['yes', 'no', 'unknown'].includes(caregiverType)) {
+        return json({ ok: false, error: 'caregiver must be yes, no or unknown' }, 400);
+      }
+      const { results: columns } = await env.LEGACY_DB.prepare('PRAGMA table_info(caregiver)').all();
+      const supportsCaregiverType = columns.some(column => column.name === 'is_caregiver');
+      if (caregiverType && !supportsCaregiverType) {
+        return json({ ok: false, supportsCaregiverType, error: 'Caregiver type is unavailable.' }, 409);
+      }
+
       if (caregiverType === 'yes' || caregiverType === 'no') {
         conditions.push(`c.is_caregiver = ?`);
         params.push(caregiverType);
       } else if (caregiverType === 'unknown') {
         conditions.push(`c.is_caregiver IS NULL`);
-      } else if (caregiverType) {
-        return json({ ok: false, error: 'caregiver must be yes, no or unknown' }, 400);
       }
 
       if (!caregiversDomain.INTERNAL_TEST_QUERY_SEGMENTS.includes(segment)) {
@@ -189,6 +195,7 @@ export async function onRequestGet({ request, env }) {
       return json({
         ok: true,
         caregivers,
+        supportsCaregiverType,
         total,
         limit,
         offset
