@@ -2,6 +2,7 @@
 // instead of the repository root.
 
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -110,4 +111,8 @@ test('files outside the allowlist are left out, and a refused build leaves nothi
     assert.throws(() => buildSite(root, out), /forbidden paths selected: media\/README\.md/);
     assert.ok(!existsSync(out), 'a refused build must not leave an older dist/ behind');
   });
+});
+
+test('the dev build accepts only the pinned private PDF input', () => {
+  execFileSync('python3', ['tests/dev-review-input.py'], { cwd: ROOT });
 });
