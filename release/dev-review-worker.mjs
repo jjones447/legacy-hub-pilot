@@ -2,26 +2,11 @@
 // table are compiled from the pinned commit in the disposable source snapshot.
 import pages from './pages.mjs';
 import publicPaths from './public-paths.json';
+import { publicDatabase } from './dev-review-data.mjs';
 import { onRequest as middleware } from '../functions/_middleware.js';
 
 const staticPaths = new Set(publicPaths);
 const healthPath = '/api/health';
-const readQueries = new Set([
-  "SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table'",
-  "SELECT id, data FROM content_item WHERE id LIKE 'ps_%' AND status = 'published'",
-  "SELECT id, photo_key FROM event WHERE photo_key = ? AND publish_state = 'published' LIMIT 1",
-]);
-
-function publicDatabase(db) {
-  return {
-    prepare(sql) {
-      if (!readQueries.has(sql)) throw new Error('Query outside the public dev review');
-      // Every permitted statement is a fixed, parameterized read.
-      return db.prepare(sql);
-    },
-  };
-}
-
 function unavailable() {
   return new Response('Read-only development preview', {
     status: 403, headers: { 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' },

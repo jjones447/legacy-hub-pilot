@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Miniflare } from 'miniflare';
+import { publicDatabase, rendererQuery } from '../release/dev-review-data.mjs';
 
 const assets = process.argv[2];
 const spec = JSON.parse(await readFile(new URL('../release/dev-course.json', import.meta.url)));
@@ -34,10 +35,16 @@ const fixture = new Miniflare({
 try {
   const worker = await fixture.getWorker('review');
   const db = await fixture.getD1Database('LEGACY_DB', 'review');
-  await db.prepare('CREATE TABLE content_item (id TEXT, data TEXT, status TEXT)').run();
-  await db.prepare('INSERT INTO content_item VALUES (?, ?, ?)').bind(
-    'ps_home.journey', '{"paragraph":"Synthetic published journey"}', 'published',
-  ).run();
+  await db.prepare('CREATE TABLE content_item (id TEXT, data TEXT, status TEXT, type_id TEXT)').run();
+  const rows = [
+    ['ps_home.journey', '{"paragraph":"Synthetic published journey"}', 'published', 'page_section'],
+    ['psXfixture', '{}', 'published', 'page_section'],
+    ['ps_other_type', '{}', 'published', 'event'],
+    ['ps_draft', '{}', 'draft', 'page_section'],
+  ];
+  for (const row of rows) await db.prepare('INSERT INTO content_item VALUES (?, ?, ?, ?)').bind(...row).run();
+  const visible = await publicDatabase(db).prepare(rendererQuery).all();
+  assert.deepEqual(visible.results, [{ id: rows[0][0], data: rows[0][1] }]);
   for (const host of ['dev.caregiversanctuary.org', 'dev.legacy-hub-5qo.pages.dev', 'a1b2c3d4.legacy-hub-5qo.pages.dev']) {
     const url = 'https://' + host;
     const coursePage = await worker.fetch(url + '/caregiver-tools');
@@ -60,8 +67,8 @@ try {
   const bytes = Buffer.from(await original.arrayBuffer());
   assert.equal(bytes.length, spec.course.size);
   assert.equal(createHash('sha256').update(bytes).digest('hex'), spec.course.sha256);
-  const remaining = await db.prepare('SELECT id, data, status FROM content_item').all();
-  assert.deepEqual(remaining.results, [{id: 'ps_home.journey', data: '{"paragraph":"Synthetic published journey"}', status: 'published'}]);
+  const remaining = await db.prepare('SELECT id, data, status, type_id FROM content_item ORDER BY rowid').all();
+  assert.deepEqual(remaining.results.map(row => [row.id, row.data, row.status, row.type_id]), rows);
   console.log('Dev review Worker, original media and read-only fixture checks passed.');
 } finally {
   await fixture.dispose();
