@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import re
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -27,6 +29,22 @@ def stage_course(course, source, destination):
     if len(data) != course["size"] or hashlib.sha256(data).hexdigest() != course["sha256"]:
         raise ValueError("private course PDF differs from its reviewed size or SHA-256")
     destination.write_bytes(data)
+
+
+def add_review_banner(source):
+    stylesheet = "dev-review.css"
+    shutil.copyfile(source / "release" / stylesheet, source / stylesheet)
+    banner = '<p class="dev-review-banner">Development preview</p>'
+    for page in source.glob("*.html"):
+        html = page.read_text()
+        if html.count("</head>") != 1:
+            raise ValueError(f"missing unique head in {page.name}")
+        html = html.replace("</head>", f'<link rel="stylesheet" href="/{stylesheet}">\n</head>')
+        html, count = re.subn(r'(<a\b[^>]*class="skip-link"[^>]*>[^<]*</a>)',
+                              lambda match: match[0] + "\n" + banner, html)
+        if count != 1:
+            raise ValueError(f"missing unique skip link in {page.name}")
+        page.write_text(html)
 
 
 def build(commit, output, private_input):
@@ -57,6 +75,7 @@ def build(commit, output, private_input):
         subprocess.run([sys.executable, "build.py", "--verify"], cwd=source, check=True)
         rendered = subprocess.check_output([sys.executable, "build.py", "--render-dev-course"], cwd=source)
         (source / spec["page"]).write_bytes(rendered)
+        add_review_banner(source)
 
         subprocess.run(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=source, check=True)
         subprocess.run(["npm", "run", "build:site"], cwd=source, check=True)
@@ -102,6 +121,7 @@ def build(commit, output, private_input):
         manifest = package / "manifest.json"
         manifest.write_text(json.dumps({
             "source_commit": commit, "source_tree": git("rev-parse", f"{commit}^{{tree}}"),
+            "rendered_page_before_banner_sha256": hashlib.sha256(rendered).hexdigest(),
             "scope": spec["scope"], "approval": spec["approval"], "course": course,
             "template": spec["template"], "template_sha256": digest(source / "templates" / spec["template"]),
             "middleware_sha256": digest(source / "functions/_middleware.js"),

@@ -8,6 +8,7 @@ import { Miniflare } from 'miniflare';
 const assets = process.argv[2];
 const spec = JSON.parse(await readFile(new URL('../release/dev-course.json', import.meta.url)));
 const page = await readFile(join(assets, spec.page), 'utf8');
+assert.match(page, /class="dev-review-banner">Development preview</);
 const pdf = '/' + spec.course.asset_path;
 async function staticAsset(request) {
   const path = new URL(request.url).pathname;
