@@ -9,45 +9,51 @@ const assets = process.argv[2];
 const spec = JSON.parse(await readFile(new URL('../release/dev-course.json', import.meta.url)));
 const page = await readFile(join(assets, spec.page), 'utf8');
 const pdf = '/' + spec.course.asset_path;
+async function staticAsset(request) {
+  const path = new URL(request.url).pathname;
+  const files = { '/': 'index.html', '/caregiver-tools': spec.page, [pdf]: spec.course.asset_path };
+  if (!Object.hasOwn(files, path)) return new Response(null, { status: 404 });
+  const bytes = await readFile(join(assets, files[path]));
+  return new Response(bytes, { headers: { 'Content-Type': path === pdf ? 'application/pdf' : 'text/html' } });
+}
+
 const fixture = new Miniflare({
-  modules: true,
-  script: await readFile(join(assets, '_worker.js'), 'utf8'),
-  compatibilityDate: '2026-07-01',
-  d1Databases: ['LEGACY_DB'],
-  r2Buckets: ['MEDIA'],
-  serviceBindings: {
-    ASSETS: async (request) => {
-      const path = new URL(request.url).pathname;
-      const files = { '/': 'index.html', '/caregiver-tools': spec.page, [pdf]: spec.course.asset_path };
-      if (!Object.hasOwn(files, path)) return new Response(null, { status: 404 });
-      const bytes = await readFile(join(assets, files[path]));
-      return new Response(bytes, { headers: { 'Content-Type': path === pdf ? 'application/pdf' : 'text/html' } });
+  cf: false,
+  workers: [{ config: {
+    name: 'review', compatibilityDate: '2026-07-01',
+    manifest: { mainModule: 'worker.mjs', modules: {
+      'worker.mjs': { type: 'esm', contents: await readFile(join(assets, '_worker.js'), 'utf8') },
+    } },
+    env: {
+      LEGACY_DB: { type: 'd1', id: 'review-db' }, MEDIA: { type: 'r2', name: 'review-media' },
+      ASSETS: { type: 'fetcher', handler: staticAsset },
     },
-  },
+  } }],
 });
 try {
-  const db = await fixture.getD1Database('LEGACY_DB');
+  const worker = await fixture.getWorker('review');
+  const db = await fixture.getD1Database('LEGACY_DB', 'review');
   await db.prepare('CREATE TABLE content_item (id TEXT, data TEXT, status TEXT)').run();
   await db.prepare('INSERT INTO content_item VALUES (?, ?, ?)').bind(
     'ps_home.journey', '{"paragraph":"Synthetic published journey"}', 'published',
   ).run();
   for (const host of ['dev.caregiversanctuary.org', 'dev.legacy-hub-5qo.pages.dev', 'a1b2c3d4.legacy-hub-5qo.pages.dev']) {
     const url = 'https://' + host;
-    const coursePage = await fixture.dispatchFetch(url + '/caregiver-tools');
+    const coursePage = await worker.fetch(url + '/caregiver-tools');
     assert.equal(coursePage.status, 200);
     assert.equal(coursePage.headers.get('X-Robots-Tag'), 'noindex, nofollow');
     assert.equal(await coursePage.text(), page);
-    const health = await fixture.dispatchFetch(url + '/api/health');
+    const health = await worker.fetch(url + '/api/health');
     assert.equal((await health.json()).d1, true);
     for (const path of ['/staff', '/api/staff/followups', '/api/portal/verify']) {
-      assert.equal((await fixture.dispatchFetch(url + path)).status, 403);
+      assert.equal((await worker.fetch(url + path)).status, 403);
     }
-    assert.equal((await fixture.dispatchFetch(url + '/api/intake', { method: 'POST' })).status, 403);
+    assert.equal((await worker.fetch(url + '/api/intake', { method: 'POST' })).status, 403);
   }
-  const home = await fixture.dispatchFetch('https://dev.caregiversanctuary.org/');
+  const home = await worker.fetch('https://dev.caregiversanctuary.org/');
   assert.equal(home.status, 200);
   assert.match(await home.text(), /Synthetic published journey/);
-  const original = await fixture.dispatchFetch('https://dev.caregiversanctuary.org' + pdf);
+  const original = await worker.fetch('https://dev.caregiversanctuary.org' + pdf);
   assert.equal(original.status, 200);
   assert.equal(original.headers.get('X-Robots-Tag'), 'noindex, nofollow');
   const bytes = Buffer.from(await original.arrayBuffer());
