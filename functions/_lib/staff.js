@@ -30,30 +30,27 @@ export async function recordStaffSignIn(db, email, now = Date.now()) {
   if (!key) return null;
   const stamp = sqliteNow(now);
 
-  let row = await db
-    .prepare('SELECT email, display_name, role, status, last_seen_at FROM staff_member WHERE email = ?')
-    .bind(key)
-    .first();
-
+  const row = await getStaffMember(db, key);
   if (!row) {
-    await db
-      .prepare('INSERT OR IGNORE INTO staff_member (email, first_seen_at, last_seen_at) VALUES (?, ?, ?)')
-      .bind(key, stamp, stamp)
-      .run();
-    await db
-      .prepare("INSERT INTO audit_log (actor, action, entity, entity_id) VALUES (?, 'staff.first_sign_in', 'staff_member', ?)")
-      .bind(key, key)
-      .run();
-    return { email: key, display_name: null, role: 'staff', status: 'active', last_seen_at: stamp };
+    await db.batch([
+      db.prepare('INSERT OR IGNORE INTO staff_member (email, first_seen_at, last_seen_at) VALUES (?, ?, ?)')
+        .bind(key, stamp, stamp),
+      db.prepare(`INSERT INTO audit_log (actor, action, entity, entity_id)
+        SELECT ?, 'staff.first_sign_in', 'staff_member', ? WHERE changes() = 1`).bind(key, key),
+    ]);
+    return getStaffMember(db, key);
   }
 
   const last = parseSqliteTime(row.last_seen_at);
-  if (!Number.isFinite(last) || now - last >= LAST_SEEN_REFRESH_MS) {
-    await db
-      .prepare('UPDATE staff_member SET last_seen_at = ?, first_seen_at = COALESCE(first_seen_at, ?) WHERE email = ?')
-      .bind(stamp, stamp, key)
-      .run();
-    row = { ...row, last_seen_at: stamp };
+  if (row.status === 'active' && (!Number.isFinite(last) || now - last >= LAST_SEEN_REFRESH_MS)) {
+    try {
+      const update = await db.prepare("UPDATE staff_member SET last_seen_at = ?, first_seen_at = COALESCE(first_seen_at, ?) WHERE email = ? AND status = 'active'")
+        .bind(stamp, stamp, key).run();
+      if (update.meta?.changes === 0) return getStaffMember(db, key);
+      return { ...row, last_seen_at: stamp };
+    } catch {
+      console.error('Staff last-seen update unavailable');
+    }
   }
   return row;
 }
