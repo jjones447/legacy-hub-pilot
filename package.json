@@ -4,6 +4,7 @@
   "type": "module",
   "private": true,
   "scripts": {
+    "build:dev-review": "python3 scripts/build-dev-review.py",
     "build:site": "node scripts/build-site.mjs",
     "test": "node scripts/run-tests.mjs unit",
     "test:unit": "node scripts/run-tests.mjs unit",

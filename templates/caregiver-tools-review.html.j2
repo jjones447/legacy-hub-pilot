@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Caregiver Tools &amp; Guides &mdash; Legacy Home &amp; Respite Care Foundation</title>
+<meta name="description" content="Guides, worksheets, checklists and downloads made by Legacy for dementia caregivers.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+
+{% set active_page = 'resources' %}
+{% include '_header.html.j2' %}
+
+
+
+<section class="hero py-56-64">
+  <div class="container">
+    <p class="eyebrow text-sand-light"><a class="text-sand-light" href="resources.html">Resource Hub</a></p>
+    <h1 class="hero-title-clamp">Caregiver Tools &amp; Wellness Resources</h1>
+    <p class="lede">Caring for someone living with dementia can be overwhelming. Finding the tools to support yourself shouldn’t be.</p>
+    <p class="lede">Explore practical guides, worksheets, and educational resources designed to help you navigate caregiving while making space for your own emotional, mental, and physical well-being.</p>
+  </div>
+</section>
+
+<section class="section-sand" id="downloads">
+  <div class="container">
+    <div class="section-head"><h2>Free Downloadable Resources</h2></div>
+    <p class="measure-640">Explore free, practical tools created by Legacy to support you throughout your caregiving journey. Whether you’re managing stress, prioritizing your wellness, or navigating everyday caregiving challenges, these resources are here to help.</p>
+    <article class="card mt-24" aria-labelledby="balanced-caregiver-course">
+      <h3 id="balanced-caregiver-course">The Balanced Caregiver Wellness Course</h3>
+      <div class="btn-row">
+        <a class="btn btn-coral btn-sm" href="{{ course.asset_path | e }}" aria-describedby="balanced-caregiver-course-size">View the Course (PDF)</a>
+        <span class="small muted" id="balanced-caregiver-course-size">24.7 MB</span>
+      </div>
+    </article>
+    <div class="card-grid mt-24">
+  <article class="card download-item">
+    <span class="resource-tag">PDF &middot; 2 pages</span>
+    <h3>Caregiver Stress Meter</h3>
+    <p>Take a moment to check in with yourself, recognize signs of stress, and think about what support you may need.</p>
+    <a class="more" href="media/downloads/caregiver-stress-meter-worksheet.pdf" target="_blank" rel="noopener" aria-label="Download PDF: Caregiver Stress Meter">Download PDF &rarr;</a>
+  </article>
+  <article class="card download-item">
+    <span class="resource-tag">PDF &middot; 3 pages</span>
+    <h3>Weekly Wellness Checklist</h3>
+    <p>A simple checklist to help you make time for your own well-being, even during busy caregiving weeks.</p>
+    <a class="more" href="media/downloads/caregiver-weekly-wellness-checklist.pdf" target="_blank" rel="noopener" aria-label="Download PDF: Weekly Wellness Checklist">Download PDF &rarr;</a>
+  </article>
+  <article class="card download-item">
+    <span class="resource-tag">PDF &middot; 3 pages</span>
+    <h3>Weekly Wellness Care Plan</h3>
+    <p>Create a realistic plan for rest, self-care, and the things that help you feel your best throughout the week.</p>
+    <a class="more" href="media/downloads/caregiver-wellness-weekly-care-plan.pdf" target="_blank" rel="noopener" aria-label="Download PDF: Weekly Wellness Care Plan">Download PDF &rarr;</a>
+  </article>
+  <article class="card download-item">
+    <span class="resource-tag">PDF &middot; 3 pages</span>
+    <h3>Fostering Communication</h3>
+    <p>Find practical ways to communicate, connect, and respond with patience as your loved one’s needs change.</p>
+    <a class="more" href="media/downloads/fostering-communication-with-your-loved-one.pdf" target="_blank" rel="noopener" aria-label="Download PDF: Fostering Communication">Download PDF &rarr;</a>
+  </article>
+</div>
+  </div>
+</section>
+
+<section>
+  <div class="container">
+    <div class="section-head">
+      <h2>Sometimes You Need More Than a Worksheet</h2>
+      <p>Caregiving isn’t something you have to navigate alone. Through the Caregiver Sanctuary, we provide safe spaces for family caregivers to rest, connect, learn, and receive support while navigating the dementia caregiving journey.</p>
+    </div>
+    <div class="btn-row">
+      <a href="programs-events.html" class="btn btn-coral">Explore Our Programs</a>
+      <a href="request-support.html" class="btn btn-outline">Request Support</a>
+    </div>
+  </div>
+</section>
+
+{% include '_footer.html.j2' %}
+
+<script src="app.js"></script>
+<script src="nav-v2.js"></script>
+</body>
+</html>
