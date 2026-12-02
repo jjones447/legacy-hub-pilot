@@ -6,6 +6,7 @@ import { respiteParticipantQuestions } from './respite-participant-fields.mjs';
 import { readOwnerRespiteParticipants } from './respite-participant-store.mjs';
 import { readOwnerRespiteRequests } from './respite-pending-store.mjs';
 import { respiteCaregiverContact } from './respite-request-snapshot.mjs';
+import { respiteTrialFixtureCondition } from './respite-trial-write.mjs';
 
 const OWNER_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const unavailable = () => ({ ok: false, error: 'unavailable' });
@@ -60,7 +61,7 @@ const staffActive = (db, email) => db.prepare(`SELECT email FROM staff_member WH
 
 // The first Staff view exposes pending receipt metadata for triage. Dedicated
 // detail, confirmation and other lifecycle actions remain separate.
-export async function readStaffPendingRespiteRequests(db, verifiedEmail, ownerId = null) {
+export async function readStaffPendingRespiteRequests(db, verifiedEmail, ownerId = null, syntheticOnly = false) {
   if (typeof verifiedEmail !== 'string' || !verifiedEmail || verifiedEmail.length > 254 ||
       !await staffActive(db, verifiedEmail)) return { ok: false, error: 'forbidden' };
   const rows = await db.prepare(`SELECT r.id,r.event_id,r.revision,r.status,r.first_time,r.created_at,
@@ -69,6 +70,7 @@ export async function readStaffPendingRespiteRequests(db, verifiedEmail, ownerId
     JOIN event e ON e.id=r.event_id
     WHERE c.status!='archived' AND r.status='pending' AND r.removed_at IS NULL
     AND (? IS NULL OR r.caregiver_id=?)
+    ${syntheticOnly ? `AND ${respiteTrialFixtureCondition(true)}` : ''}
     AND EXISTS(SELECT 1 FROM staff_member WHERE email=? AND ${STAFF})
     ORDER BY r.created_at DESC,r.id DESC LIMIT 50`).bind(ownerId, ownerId, verifiedEmail).all();
   if (!await staffActive(db, verifiedEmail)) return { ok: false, error: 'forbidden' };

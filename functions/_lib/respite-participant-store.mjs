@@ -7,10 +7,10 @@ const find=(db,owner,id,trial)=>db.prepare(`SELECT p.id,p.revision,p.details_jso
  JOIN caregiver c ON c.id=p.caregiver_id WHERE p.id=? AND p.caregiver_id=? AND c.status!='archived'${trial.condition}`)
  .bind(id,owner,...trial.bindings).first();
 async function stableId(owner,key){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify([owner,key])));return 'rp_'+[...new Uint8Array(bytes)].map(x=>x.toString(16).padStart(2,'0')).join('');}
-export async function createRespiteParticipant(db,ownerId,command,trialExpiresAtMs){
+export async function createRespiteParticipant(db,ownerId,command,trialExpiresAtMs,syntheticOnly=false){
  if(typeof ownerId!=='string'||!ID.test(ownerId)||!command||Object.getPrototypeOf(command)!==Object.prototype||Reflect.ownKeys(command).some(k=>!['request_id','details'].includes(k)||Object.getOwnPropertyDescriptor(command,k)?.get||Object.getOwnPropertyDescriptor(command,k)?.set)||typeof command.request_id!=='string'||!/^[-A-Za-z0-9_]{16,80}$/.test(command.request_id))return {ok:false,error:'invalid_command'};
  const details=validateRespiteParticipantDetails(command.details);if(!details)return {ok:false,error:'invalid_details'};
- const trial=respiteTrialWriteFence(trialExpiresAtMs,true);
+ const trial=respiteTrialWriteFence(trialExpiresAtMs,true,syntheticOnly);
  if(!await active(db,ownerId))return {ok:false,error:'unauthorized'};
  const id=await stableId(ownerId,command.request_id),serialized=JSON.stringify(details);
  const reconcile=row=>row.details_json===serialized?{ok:true,id:row.id,revision:row.revision,replayed:true}:{ok:false,error:'idempotency_conflict'};

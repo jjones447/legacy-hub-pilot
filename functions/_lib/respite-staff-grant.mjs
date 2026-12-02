@@ -1,7 +1,7 @@
 import {respiteTrialWriteFence} from './respite-trial-write.mjs';
 
 // The dispatcher supplies the verified Staff identity and trial deadline.
-export async function setRespiteStaffEligibility(db, verifiedEmail, command, trialExpiresAtMs) {
+export async function setRespiteStaffEligibility(db, verifiedEmail, command, trialExpiresAtMs, syntheticOnly = false) {
  if(typeof verifiedEmail!=='string'||!verifiedEmail||verifiedEmail.length>254
   ||!command||Object.getPrototypeOf(command)!==Object.prototype
   ||Reflect.ownKeys(command).some(k=>!['caregiver_id','revision','enabled'].includes(k)||Object.getOwnPropertyDescriptor(command,k)?.get||Object.getOwnPropertyDescriptor(command,k)?.set)
@@ -13,7 +13,7 @@ export async function setRespiteStaffEligibility(db, verifiedEmail, command, tri
  const old=await db.prepare('SELECT revision,enabled FROM respite_staff_eligibility WHERE caregiver_id=?').bind(command.caregiver_id).first();
  if((old?.revision??0)!==command.revision)return {ok:false,error:'conflict'};
  const next=command.revision+1;
- const trial=respiteTrialWriteFence(trialExpiresAtMs);
+ const trial=respiteTrialWriteFence(trialExpiresAtMs, false, syntheticOnly);
  const write=command.revision===0
   ?db.prepare(`INSERT INTO respite_staff_eligibility(caregiver_id,enabled,revision,updated_by)
     SELECT c.id,?,1,? FROM caregiver c WHERE c.id=? AND c.status!='archived'${trial.condition}

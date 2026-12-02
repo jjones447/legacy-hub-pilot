@@ -54,12 +54,3 @@ export function respiteQaPortalPath(path) {
   return path === RESPITE_QA_SESSION_PATH || path === '/api/portal/me' || path === '/api/portal/profile'
     || path === '/api/portal/logout' || path === '/api/portal/respite' || path.startsWith('/api/portal/respite/');
 }
-
-export async function respiteQaFixture(db, id) {
-  const fixture = await db.prepare(`SELECT id FROM caregiver WHERE id=? AND status='active'
-    AND lower(email) LIKE '%@example.invalid'
-    AND (SELECT count(DISTINCT value) FROM json_each(
-      CASE WHEN json_valid(segment_tags) AND json_type(segment_tags)='array' THEN segment_tags ELSE '[]' END
-    ) WHERE type='text' AND value IN ('qa_test','exclude_reporting'))=2`).bind(id).first();
-  return fixture?.id === id;
-}

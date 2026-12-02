@@ -4,7 +4,7 @@ import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
 import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
 import { setVerifiedAccessStaffActor, confirmationActor } from './_lib/agent-confirmation.mjs';
-import { isRespiteQaHost, isRespiteQaRequest, readRespiteQaQualification, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
+import { isRespiteQaHost, isRespiteQaRequest, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
 
 // Root middleware: (1) baseline security headers on every response, and
 // (2) fail-closed auth on the staff/agent console surfaces via real Cloudflare
@@ -174,11 +174,11 @@ function withSecurityHeaders(resp, hostname, pathname = '', method = '') {
   h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   h.set('X-Frame-Options', 'DENY');
   h.set('X-Content-Type-Options', 'nosniff');
-  // Only the deliberate portal confirmation landing opts into origin-only
-  // referrers so native form POST retains a non-null Origin. Never allow full
-  // token-bearing URLs; all other responses retain the existing no-referrer.
-  const portalConfirmation = (method === 'GET' || method === 'HEAD')
-    && /^\/api\/portal\/verify\/?$/.test(pathname) && resp.status === 200
+  // These deliberate session landings use origin-only referrers so a native
+  // form POST sends its Origin without including the landing path or query.
+  const sessionLanding = /^\/api\/portal\/verify\/?$/.test(pathname)
+    || (RESPITE_QA_ORIGIN === `https://${hostname}` && pathname === RESPITE_QA_SESSION_PATH);
+  const portalConfirmation = sessionLanding && (method === 'GET' || method === 'HEAD') && resp.status === 200
     && (h.get('Content-Type') || '').startsWith('text/html')
     && h.get('Referrer-Policy') === 'strict-origin'
     && h.get('Content-Security-Policy') === PORTAL_CONFIRMATION_CSP

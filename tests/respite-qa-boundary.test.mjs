@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { onRequest } from '../functions/_middleware.js';
 import { onRequestGet, onRequestPost } from '../functions/api/portal/[[path]].js';
+import { onRequestGet as staffGet, onRequestPost as staffPost } from '../functions/api/staff/[[path]].js';
+import { setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
 import { readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH,
   setRespiteQaActor } from '../functions/_lib/respite-qa-qualification.mjs';
-import { respiteFixture } from './helpers/respite-fixture.mjs';
+import { insertFixturePending, respiteFixture } from './helpers/respite-fixture.mjs';
 
 function setup(t) {
-  const {raw,db}=respiteFixture();
+  const {raw,db,state}=respiteFixture();
   t.after(() => raw.close());
   raw.exec(`UPDATE caregiver SET segment_tags='["qa_test","exclude_reporting"]'`);
   const env = {
@@ -28,7 +30,7 @@ function setup(t) {
     const request=new Request(from+path,{method,headers});
     return (method==='POST' ? onRequestPost : onRequestGet)({request,env,data});
   };
-  return {raw,env,actor,send};
+  return {raw,env,actor,send,state};
 }
 
 const sameOrigin = {Origin:RESPITE_QA_ORIGIN,'Sec-Fetch-Site':'same-origin'};
@@ -44,6 +46,7 @@ test('dedicated session is issued only for a verified QA identity and follows th
   assert.equal(form.status,200);
   assert.match(await form.text(),/Open the caregiver portal/);
   assert.equal(form.headers.get('set-cookie'),null);
+  assert.equal(form.headers.get('referrer-policy'),'strict-origin');
   const start=await send(RESPITE_QA_SESSION_PATH,{data:owner,method:'POST',headers:sameOrigin});
   assert.equal(start.status,303);
   assert.equal(start.headers.get('location'),'/portal');
@@ -61,6 +64,8 @@ test('origin and fixture fences close before login, mail or cross-owner data acc
   const owner=actor();
   const calls=[
     {method:'POST',data:owner,headers:{...sameOrigin,Origin:'https://other.example.invalid'}},
+    {method:'POST',data:owner,headers:{...sameOrigin,Origin:'null'}},
+    {method:'POST',data:owner,headers:{'Sec-Fetch-Site':'same-origin'}},
     {method:'POST',data:owner,headers:{Origin:RESPITE_QA_ORIGIN}},
     {method:'POST',data:owner,headers:sameOrigin,from:'https://legacy-respite-qualification.pages.dev'},
     {method:'POST',data:owner,headers:sameOrigin,from:'https://testhash.legacy-respite-qualification.pages.dev'},
@@ -75,6 +80,52 @@ test('origin and fixture fences close before login, mail or cross-owner data acc
   assert.equal((await send(RESPITE_QA_SESSION_PATH,{method:'POST',data:owner,headers:sameOrigin})).status,403);
   env.PORTAL_PREVIEW_MAIL_ENABLED='1';
   assert.equal((await send(RESPITE_QA_SESSION_PATH,{method:'POST',data:owner,headers:sameOrigin})).status,403);
+});
+
+test('dedicated Staff refuses a fixture whose address changes before reading or during a grant mutation',async t=>{
+  const {raw,env,state}=setup(t);
+  const staffEmail=env.PORTAL_RESPITE_TEST_STAFF_EMAIL;
+  raw.prepare('INSERT INTO staff_member(email) VALUES(?)').run(staffEmail);
+  insertFixturePending(raw);
+  const data={};
+  setVerifiedAccessStaffActor(data,staffEmail,Date.now()+60000);
+  const route='/api/staff/respite';
+  const staffHeaders={...sameOrigin,'Cf-Access-Jwt-Assertion':'synthetic-staff-proof','Content-Type':'application/json'};
+  const initial=await staffGet({request:new Request(RESPITE_QA_ORIGIN+route+'/session',{headers:staffHeaders}),data,env});
+  assert.equal(initial.status,200);
+  const proof=(await initial.json()).proof;
+  const send=(suffix,body)=>{
+    const request=new Request(RESPITE_QA_ORIGIN+route+suffix,{
+      headers:{...staffHeaders,'X-Respite-Session':proof},
+      ...(body ? {method:'POST',body:JSON.stringify(body)} : {}),
+    });
+    return (body ? staffPost : staffGet)({request,env,data});
+  };
+  const counts=()=>['respite_staff_eligibility','audit_log'].map(table=>raw.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
+  const changeAddress=email=>raw.prepare("UPDATE caregiver SET email=? WHERE id='owner'").run(email);
+  const command={caregiver_id:'owner',revision:0,enabled:true};
+  const visible=await send('');
+  assert.equal(visible.status,200);
+  assert.equal((await visible.json()).requests.length,1);
+  const before=counts();
+  changeAddress('non-fixture@example.com');
+  assert.equal((await send('')).status,403);
+  assert.equal((await send('/eligibility')).status,403);
+  assert.equal((await send('/eligibility',command)).status,403);
+  assert.deepEqual(counts(),before);
+
+  changeAddress('owner@example.invalid');
+  state.beforeBatch=()=>changeAddress('non-fixture@example.com');
+  assert.equal((await send('/eligibility',command)).status,503);
+  assert.deepEqual(counts(),before);
+  state.beforeBatch=null;
+  changeAddress('owner@example.invalid');
+  assert.equal((await send('/eligibility',command)).status,200);
+  const afterGrant=counts();
+  state.beforeBatch=()=>changeAddress('non-fixture@example.com');
+  assert.equal((await send('/eligibility',{...command,revision:1,enabled:false})).status,503);
+  assert.deepEqual(counts(),afterGrant);
+  assert.equal(raw.prepare('SELECT enabled FROM respite_staff_eligibility').get().enabled,1);
 });
 
 test('dedicated middleware fails closed even when Access credentials or opt-in are absent',async t=>{

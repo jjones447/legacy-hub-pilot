@@ -17,17 +17,22 @@ const eligible = `(
   OR EXISTS(SELECT 1 FROM respite_staff_eligibility g WHERE g.caregiver_id=c.id AND g.enabled=1)
 )`;
 
-export async function respiteTrialFixtureIsActive(db, id) {
+export function respiteTrialFixtureCondition(syntheticOnly = false) {
+  return syntheticOnly ? `${fixture} AND lower(c.email) LIKE '%@example.invalid'` : fixture;
+}
+
+export async function respiteTrialFixtureIsActive(db, id, syntheticOnly = false) {
   if (typeof id !== 'string' || !/^[-A-Za-z0-9_]{1,160}$/.test(id)) return false;
-  const row = await db.prepare(`SELECT c.id FROM caregiver c WHERE c.id=? AND ${fixture}`).bind(id).first();
+  const row = await db.prepare(`SELECT c.id FROM caregiver c WHERE c.id=? AND ${respiteTrialFixtureCondition(syntheticOnly)}`)
+    .bind(id).first();
   return row?.id === id;
 }
 
-export function respiteTrialWriteFence(expiresAtMs, requireEligibility = false) {
+export function respiteTrialWriteFence(expiresAtMs, requireEligibility = false, syntheticOnly = false) {
   if (expiresAtMs === undefined) return { condition: '', bindings: [] };
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= 0) throw new Error('invalid trial session deadline');
   return {
-    condition: ` AND ${fixture} AND round(unixepoch('now','subsec') * 1000) < ?${requireEligibility ? ` AND ${eligible}` : ''}`,
+    condition: ` AND ${respiteTrialFixtureCondition(syntheticOnly)} AND round(unixepoch('now','subsec') * 1000) < ?${requireEligibility ? ` AND ${eligible}` : ''}`,
     bindings: [expiresAtMs],
   };
 }

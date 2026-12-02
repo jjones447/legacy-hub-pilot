@@ -1,6 +1,7 @@
 import {isRespitePath, respiteRequest} from '../../_lib/respite-http.mjs';
 import { getRespiteQaActor, isRespiteQaRequest, readRespiteQaQualification, RESPITE_QA_SESSION_PATH,
-  respiteQaFixture, respiteQaPortalPath } from '../../_lib/respite-qa-qualification.mjs';
+  respiteQaPortalPath } from '../../_lib/respite-qa-qualification.mjs';
+import { respiteTrialFixtureIsActive } from '../../_lib/respite-trial-write.mjs';
 import {portalSessionValue, supportSessionProof, matchesSupportSession} from '../../_lib/support-session-proof.mjs';
 import { testInboxCapture, insertCapturedToken, deliverCapturedToken } from '../../_lib/portal-test-inbox.mjs';
 // GET/POST /api/portal/[[path]] — Magic-link authentication and gated caregiver portal API endpoints (slice 09).
@@ -258,7 +259,7 @@ async function respiteQaBoundary(request, env, data, url) {
   const actor = qualification && getRespiteQaActor(data, qualification);
   if (!actor || !respiteQaPortalPath(url.pathname)) return json({ok:false,error:'forbidden'},403);
   if (url.pathname === '/api/portal/logout' && request.method === 'POST') return null;
-  if (!await respiteQaFixture(env.LEGACY_DB, actor.caregiverId)) return json({ok:false,error:'forbidden'},403);
+  if (!await respiteTrialFixtureIsActive(env.LEGACY_DB, actor.caregiverId, true)) return json({ok:false,error:'forbidden'},403);
   if (url.pathname !== RESPITE_QA_SESSION_PATH) {
     const session = await verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET);
     if (!session) return json({ok:false,error:'unauthorized'},401);
@@ -266,11 +267,12 @@ async function respiteQaBoundary(request, env, data, url) {
       ? null : json({ok:false,error:'forbidden'},403);
   }
   if (url.search) return json({ok:false,error:'not_found'},404);
-  if (request.method === 'GET' || request.method === 'HEAD') {
+  if (request.method === 'HEAD') return new Response(null, {headers:confirmationHeaders()});
+  if (request.method === 'GET') {
     return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Respite QA sign-in</title>
 <h1>Respite QA sign-in</h1><p>This session uses the synthetic caregiver assigned to your Access identity.</p>
 <form method="post" action="${RESPITE_QA_SESSION_PATH}"><button>Open the caregiver portal</button></form></html>`, {
-      headers: {'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'},
+      headers: confirmationHeaders(),
     });
   }
   if (request.method !== 'POST' || request.headers.get('Origin') !== url.origin
