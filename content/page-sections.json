@@ -104,7 +104,14 @@
         {"date": "2026-12-02", "label": "Wednesday, December 2 · 5–6 PM"},
         {"date": "2026-12-09", "label": "Wednesday, December 9 · 5–6 PM"},
         {"date": "2026-12-16", "label": "Wednesday, December 16 · 5–6 PM"},
-        {"date": "2026-12-30", "label": "Wednesday, December 30 · 5–6 PM"}
+        {"date": "2027-01-06", "label": "Wednesday, January 6 · 5–6 PM"},
+        {"date": "2027-01-13", "label": "Wednesday, January 13 · 5–6 PM"},
+        {"date": "2027-01-20", "label": "Wednesday, January 20 · 5–6 PM"},
+        {"date": "2027-01-27", "label": "Wednesday, January 27 · 5–6 PM"},
+        {"date": "2027-02-03", "label": "Wednesday, February 3 · 5–6 PM"},
+        {"date": "2027-02-10", "label": "Wednesday, February 10 · 5–6 PM"},
+        {"date": "2027-02-17", "label": "Wednesday, February 17 · 5–6 PM"},
+        {"date": "2027-02-24", "label": "Wednesday, February 24 · 5–6 PM"}
       ]
     },
     "programs.grants": {
