@@ -450,3 +450,16 @@ for (const scenario of [
     assert.deepEqual(raw.prepare('SELECT * FROM audit_log ORDER BY id').all(), auditsBefore);
   });
 }
+
+for (const status of ['done', 'dismissed']) {
+  test(`Staff Reviewed leaves the dedicated Support followup and audit intact (${status})`, async () => {
+    raw.prepare("UPDATE followup SET source = 'portal_owner_support_request' WHERE id = 1001").run();
+    const before = raw.prepare('SELECT * FROM followup WHERE id = 1001').get();
+    const audit = raw.prepare('SELECT * FROM audit_log ORDER BY id').all();
+    const response = await postStaff({ env, request: followupResolveRequest(status) });
+    assert.equal(response.status, 409);
+    assert.equal((await response.json()).error, 'use_support_status');
+    assert.deepEqual(raw.prepare('SELECT * FROM followup WHERE id = 1001').get(), before);
+    assert.deepEqual(raw.prepare('SELECT * FROM audit_log ORDER BY id').all(), audit);
+  });
+}
