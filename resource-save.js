@@ -9,6 +9,58 @@
   const placeholder = document.getElementById('portalSavedResourcesPlaceholder');
   let active;
 
+  // Only lifecycle notices cross windows. The server remains the source of session and bookmark data.
+  const noticeKey = 'legacy.saved-resources.logout';
+  let logoutPending = false;
+  let channel;
+  let storage;
+  try {
+    if (typeof BroadcastChannel === 'function') channel = new BroadcastChannel(noticeKey);
+    else {
+      storage = window.localStorage;
+      // A browser may expose localStorage while disallowing writes to it.
+      storage.setItem(noticeKey, 'check');
+      storage.removeItem(noticeKey);
+    }
+  } catch {
+    // Without a same-origin notification path, keep private controls hidden.
+    return;
+  }
+
+  function handleLogoutNotice(phase) {
+    if (phase === 'pending') {
+      logoutPending = true;
+      clearControls();
+    } else if (phase === 'confirmed') {
+      logoutPending = false;
+      refresh();
+    }
+  }
+
+  if (channel) {
+    channel.onmessage = event => handleLogoutNotice(event.data);
+  } else {
+    window.addEventListener('storage', event => {
+      if (event.storageArea === storage && event.key === noticeKey) handleLogoutNotice(event.newValue);
+    });
+  }
+
+  window.notifySavedResourceLogout = phase => {
+    handleLogoutNotice(phase);
+    try {
+      if (channel) channel.postMessage(phase);
+      else {
+        // Repeated logout attempts must each produce a storage event.
+        storage.setItem(noticeKey, phase);
+        storage.removeItem(noticeKey);
+      }
+    } catch {
+      // A channel or storage failure must never cancel the actual logout.
+    }
+  };
+
+  if (!cards.length && !panel) return;
+
   function dashboardOwner() {
     if (dashboard?.style.display !== 'block' || logout?.disabled) return '';
     return (window.portalActiveCaregiverKey || '').split('|')[0];
@@ -132,7 +184,7 @@
   async function refresh() {
     clearControls();
     const owner = dashboardOwner();
-    if (document.hidden || (!cards.length && !panel) || (panel && !owner)) return;
+    if (logoutPending || document.hidden || (!cards.length && !panel) || (panel && !owner)) return;
     active = new AbortController();
     const { signal } = active;
     const saved = new Map();

@@ -2,6 +2,7 @@
 // requires an explicit source/review change here; filenames alone do not prove
 // absence of runtime effects. The separately gated workerd harness is excluded.
 export const UNIT_TEST_FILES = Object.freeze([
+  'partnership-preview.test.mjs',
   'people-add.test.mjs',
   'email-list.test.mjs',
   'membership-continuation.test.mjs',
@@ -105,6 +106,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'drop-in-respite-page.test.mjs',
   'resource-closeout.test.mjs',
   'resource-links.test.mjs',
+  'saved-resource-logout.test.mjs',
   'saved-resource-schema.test.mjs',
   'sanctuary-our-approach.test.mjs',
   'restore-audit-integrity.test.mjs',

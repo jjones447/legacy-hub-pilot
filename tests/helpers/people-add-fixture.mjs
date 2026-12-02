@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import {
   onRequestGet,
   onRequestPost,
+  onRequestPatch,
 } from "../../functions/api/staff/[[path]].js";
 export const ADMIN = "fictional.admin@example.invalid",
   STAFF = "fictional.staff@example.invalid";
@@ -69,7 +70,8 @@ export function fixture({ beforeBatch } = {}) {
       },
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
-    return (method === "POST" ? onRequestPost : onRequestGet)({ request, env });
+    const handler = { GET: onRequestGet, POST: onRequestPost, PATCH: onRequestPatch }[method];
+    return handler({ request, env });
   };
   return { raw, db, env, call, close: () => raw.close() };
 }

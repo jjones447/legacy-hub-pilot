@@ -265,8 +265,8 @@ def _wrap_main_landmark(html: str, page: str) -> str:
     return html
 
 
-def render_head_for_page(env: Environment, page: str) -> str:
-    meta = PAGE_METADATA.get(page, {
+def render_head_for_page(env: Environment, page: str, metadata=None) -> str:
+    meta = metadata or PAGE_METADATA.get(page, {
         "title": "Legacy Home & Respite Care Foundation",
         "description": "Supporting dementia caregivers through community, wellness, and respite.",
     })
@@ -378,6 +378,16 @@ def render_all() -> dict:
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--render-dev-course"]:
+        spec = json.loads((ROOT / "release/dev-course.json").read_text(encoding="utf-8"))
+        page = spec["page"]
+        env = _env()
+        html = env.get_template(spec["template"]).render(course=spec["course"], **load_content())
+        meta = dict(PAGE_METADATA[page], title="Caregiver Tools & Wellness Resources — Legacy Home & Respite Care Foundation",
+                    og_site_name="Legacy Home & Respite Care Foundation")
+        html = _splice_head(html, render_head_for_page(env, page, meta))
+        sys.stdout.write(_version_assets(_wrap_main_landmark(html, page), asset_versions()))
+        return 0
     verify = "--verify" in sys.argv
     rendered = render_all()
     drift = []

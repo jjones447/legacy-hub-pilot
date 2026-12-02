@@ -70,10 +70,12 @@
   logout.addEventListener('click', async () => {
     if (stopped) return;
     stopped = true; logoutHold = true; logout.disabled = true; retry.disabled = true;
+    window.notifySavedResourceLogout?.('pending');
     clear('Signing out…');
     try {
       const res = await request('/api/portal/logout', { method: 'POST', credentials: 'same-origin', redirect: 'error' });
       if (res.status !== 200 || res.redirected || (await res.json())?.ok !== true) throw new Error('unconfirmed');
+      window.notifySavedResourceLogout?.('confirmed');
       notice.textContent = 'You are signed out. Return to the caregiver portal to sign in again.';
     } catch {
       notice.textContent = 'Sign-out could not be confirmed. Close this tab and contact Legacy before trying again.';

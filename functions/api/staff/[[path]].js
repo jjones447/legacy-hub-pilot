@@ -172,14 +172,20 @@ export async function onRequestGet({ request, env, data }) {
         params.push(status);
       }
 
-      // People search Type filter: caregivers, not caregivers, or not yet identified.
+      if (caregiverType && !['yes', 'no', 'unknown'].includes(caregiverType)) {
+        return json({ ok: false, error: 'caregiver must be yes, no or unknown' }, 400);
+      }
+      const { results: columns } = await env.LEGACY_DB.prepare('PRAGMA table_info(caregiver)').all();
+      const supportsCaregiverType = columns.some(column => column.name === 'is_caregiver');
+      if (caregiverType && !supportsCaregiverType) {
+        return json({ ok: false, supportsCaregiverType, error: 'Caregiver type is unavailable.' }, 409);
+      }
+
       if (caregiverType === 'yes' || caregiverType === 'no') {
         conditions.push(`c.is_caregiver = ?`);
         params.push(caregiverType);
       } else if (caregiverType === 'unknown') {
         conditions.push(`c.is_caregiver IS NULL`);
-      } else if (caregiverType) {
-        return json({ ok: false, error: 'caregiver must be yes, no or unknown' }, 400);
       }
 
       if (!caregiversDomain.INTERNAL_TEST_QUERY_SEGMENTS.includes(segment)) {
@@ -207,6 +213,7 @@ export async function onRequestGet({ request, env, data }) {
       return json({
         ok: true,
         caregivers,
+        supportsCaregiverType,
         total,
         limit,
         offset
@@ -449,52 +456,42 @@ export async function onRequestPost({ request, env, data }) {
 
     // 1. POST /api/staff/followup/:id/resolve
     if (pathSegments.length === 5 && pathSegments[2] === 'followup' && pathSegments[4] === 'resolve') {
-      const id = parseInt(pathSegments[3], 10);
-      if (isNaN(id)) {
+      const id = Number(pathSegments[3]);
+      if (!/^\d+$/.test(pathSegments[3]) || !Number.isSafeInteger(id) || id < 1) {
         return json({ ok: false, error: 'invalid followup id' }, 400);
       }
-
-      const actor = getActor(request, env);
-
-      // Fetch followup status
-      const followup = await env.LEGACY_DB.prepare(`
-        SELECT status, caregiver_id, source FROM followup WHERE id = ?
-      `).bind(id).first();
-
-      if (!followup) {
-        return json({ ok: false, error: 'followup not found' }, 404);
+      if (request.headers.get('Origin') !== url.origin ||
+          ![null, 'same-origin'].includes(request.headers.get('Sec-Fetch-Site'))) {
+        return json({ ok: false, error: 'Refresh the staff page before reviewing this item.' }, 403);
       }
-
-      if (followup.source === 'portal_owner_support_request') {
-        return json({ ok: false, error: 'use_support_status' }, 409);
+      if ((request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
+        return json({ ok: false, error: 'Use a JSON review decision.' }, 415);
       }
-
-      if (followup.status !== 'open') {
-        return json({ ok: false, error: `cannot resolve from status ${followup.status}` }, 409);
-      }
-
-      const body = await request.json().catch(() => ({}));
-      const targetStatus = body.status || 'done';
+      const body = await request.json().catch(() => null);
+      const targetStatus = body?.status;
       if (!['done', 'dismissed'].includes(targetStatus)) {
         return json({ ok: false, error: "status must be 'done' or 'dismissed'" }, 400);
       }
 
-      // Status and its original audit must commit together or not at all.
-      await env.LEGACY_DB.batch([
+      const [update] = await env.LEGACY_DB.batch([
         env.LEGACY_DB.prepare(`
-          UPDATE followup SET status = ? WHERE id = ?
-        `).bind(targetStatus, id),
+          UPDATE followup SET status = ?
+          WHERE id = ? AND status = 'open' AND source IS NOT 'portal_owner_support_request'
+        `)
+          .bind(targetStatus, id),
         env.LEGACY_DB.prepare(`
           INSERT INTO audit_log (actor, action, entity, entity_id, before_json, after_json)
-          VALUES (?, 'followup.resolve', 'followup', ?, ?, ?)
-        `).bind(
-          actor,
-          id.toString(),
-          JSON.stringify({ status: followup.status }),
-          JSON.stringify({ status: targetStatus })
-        )
+          SELECT ?, 'followup.resolve', 'followup', ?, ?, ? WHERE changes() = 1
+        `).bind(getActor(request, env), String(id), JSON.stringify({ status: 'open' }), JSON.stringify({ status: targetStatus })),
       ]);
-
+      if (!update.meta.changes) {
+        const row = await env.LEGACY_DB.prepare('SELECT status, source FROM followup WHERE id = ?').bind(id).first();
+        if (row?.source === 'portal_owner_support_request') {
+          return json({ ok: false, error: 'use_support_status' }, 409);
+        }
+        return row ? json({ ok: false, error: `cannot resolve from status ${row.status}` }, 409)
+          : json({ ok: false, error: 'followup not found' }, 404);
+      }
       return json({ ok: true });
     }
 

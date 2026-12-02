@@ -125,7 +125,7 @@ test('functions/api/staff/[[path]].js handles unexpected database error with gen
   await assertGenericInternalError(resGet);
 
   // POST /api/staff/followup/1/resolve
-  const reqPost = mockRequest('http://localhost/api/staff/followup/1/resolve', 'POST');
+  const reqPost = mockRequest('http://localhost/api/staff/followup/1/resolve', 'POST', { status: 'done' }, { Origin: 'http://localhost', 'Content-Type': 'application/json' });
   const resPost = await postStaff({ request: reqPost, env: { LEGACY_DB: throwingDb } });
   await assertGenericInternalError(resPost);
 
