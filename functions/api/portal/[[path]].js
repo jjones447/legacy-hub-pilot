@@ -96,6 +96,21 @@ async function hasNonarchivedCaregiver(db, caregiverId) {
 }
 
 const CLEARED_SESSION_COOKIE = 'portal_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+
+function savedResourceOrigin(origin) {
+  return origin === 'https://customer-test.legacy-hub-5qo.pages.dev' ||
+    origin === 'https://staging.legacy-hub-5qo.pages.dev';
+}
+
+// A previously requested logout holds bookmark reads until a session transition succeeds.
+function setPortalSession(response, request, cookie) {
+  response.headers.set('Set-Cookie', cookie);
+  if (savedResourceOrigin(new URL(request.url).origin)) {
+    response.headers.append('Set-Cookie', '__Host-legacy_saved_logout=; Secure; SameSite=Strict; Path=/; Max-Age=0');
+  }
+  return response;
+}
+
 const CONFIRM_COOKIE = '__Host-portal_confirm';
 const OPAQUE_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
 const CONFIRM_NONCE = /^[A-Za-z0-9_-]{43}$/;
@@ -244,7 +259,7 @@ function matchesProfileSession(request, owner) {
   return matchesSupportSession(request, 'owner', owner, profileSessionScope, 'X-Profile-Session');
 }
 
-async function redeemToken(token, env, secret) {
+async function redeemToken(token, env, secret, request) {
   const tokenHash = await sha256(token);
   const tokenRow = await env.LEGACY_DB
     .prepare(`SELECT caregiver_id, used, expires_at FROM portal_token WHERE token_hash = ?`)
@@ -271,17 +286,13 @@ async function redeemToken(token, env, secret) {
   const sessionPayload = `${caregiverId}:${sessionExp}`;
   const sessionSig = await getHmacSha256(`session:${sessionPayload}`, secret);
   const cookieValue = encodeURIComponent(`${sessionPayload}:${sessionSig}`);
-  return new Response(null, { status: 302, headers: {
-    'Cache-Control': 'no-store', 'Location': '/portal.html',
-    'Set-Cookie': `portal_session=${cookieValue}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7200`,
-  } });
+  const response = new Response(null, { status: 302, headers: { 'Cache-Control': 'no-store', Location: '/portal.html' } });
+  return setPortalSession(response, request, `portal_session=${cookieValue}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7200`);
 }
 
 function savedResourcesEnabled(env, url) {
-  const onTestHost = url.origin === 'https://customer-test.legacy-hub-5qo.pages.dev'
-    || url.origin === 'https://staging.legacy-hub-5qo.pages.dev';
   return env.PORTAL_SAVED_RESOURCES_ENABLED === '1' && env.ENVIRONMENT === 'preview'
-    && onTestHost && url.pathname === '/api/portal/saved-resources';
+    && savedResourceOrigin(url.origin) && url.pathname === '/api/portal/saved-resources';
 }
 
 function savedResourcesProof(session, secret) {
@@ -506,9 +517,7 @@ export async function onRequestPost({ request, env, data }) {
       // Allow local cookie clearing without resolving the old preview identity,
       // consulting the database or relying on a configured signing secret.
       if (action === 'logout') {
-        const response = json({ ok: true });
-        response.headers.set('Set-Cookie', CLEARED_SESSION_COOKIE);
-        return response;
+        return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
       }
       return previewUnavailable();
     }
@@ -552,7 +561,7 @@ export async function onRequestPost({ request, env, data }) {
     if (action === 'verify') {
       const token = await confirmationToken(request, secret);
       if (!token) return json({ ok: false, error: 'forbidden' }, 403);
-      return await redeemToken(token, env, secret);
+      return await redeemToken(token, env, secret, request);
     }
 
     if (action === 'login') {
@@ -724,14 +733,7 @@ export async function onRequestPost({ request, env, data }) {
           .run();
       }
 
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: {
-          'Cache-Control': 'no-store',
-          'content-type': 'application/json',
-          'Set-Cookie': CLEARED_SESSION_COOKIE
-        }
-      });
+      return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
     }
 
     return json({ ok: false, error: 'not_found' }, 404);

@@ -11,7 +11,22 @@
 
   // Only lifecycle notices cross windows. The server remains the source of session and bookmark data.
   const noticeKey = 'legacy.saved-resources.logout';
-  let logoutPending = false;
+  // Host-only, shared by same-origin documents, and longer-lived than the two-hour session.
+  // Only the server expires this marker when it clears or issues a session cookie.
+  const pendingCookie = '__Host-legacy_saved_logout=pending';
+  let pendingNoticeOnly = false;
+  function cookieHoldsReads() {
+    try {
+      return !navigator.cookieEnabled || document.cookie.split(';').some(cookie => cookie.trim() === pendingCookie);
+    } catch {
+      return true;
+    }
+  }
+
+  function logoutPending() {
+    return pendingNoticeOnly || cookieHoldsReads();
+  }
+
   let channel;
   let storage;
   try {
@@ -23,33 +38,40 @@
       storage.removeItem(noticeKey);
     }
   } catch {
-    // Without a same-origin notification path, keep private controls hidden.
-    return;
+    storage = null;
   }
 
   function handleLogoutNotice(phase) {
     if (phase === 'pending') {
-      logoutPending = true;
+      // Retain the in-memory hold too if the sender could not persist the marker.
+      pendingNoticeOnly = !cookieHoldsReads();
       clearControls();
     } else if (phase === 'confirmed') {
-      logoutPending = false;
+      pendingNoticeOnly = false;
       refresh();
     }
   }
 
   if (channel) {
     channel.onmessage = event => handleLogoutNotice(event.data);
-  } else {
+  } else if (storage) {
     window.addEventListener('storage', event => {
       if (event.storageArea === storage && event.key === noticeKey) handleLogoutNotice(event.newValue);
     });
   }
 
   window.notifySavedResourceLogout = phase => {
+    if (phase === 'pending') {
+      try {
+        document.cookie = pendingCookie + '; Secure; SameSite=Strict; Path=/; Max-Age=86400';
+      } catch {
+        // Still notify open windows and allow the server logout to proceed.
+      }
+    }
     handleLogoutNotice(phase);
     try {
       if (channel) channel.postMessage(phase);
-      else {
+      else if (storage) {
         // Repeated logout attempts must each produce a storage event.
         storage.setItem(noticeKey, phase);
         storage.removeItem(noticeKey);
@@ -59,7 +81,14 @@
     }
   };
 
-  if (!cards.length && !panel) return;
+  if ((!channel && !storage) || (!cards.length && !panel)) return;
+
+  function interrupted(signal) {
+    if (signal.aborted) return true;
+    if (!logoutPending()) return false;
+    clearControls();
+    return true;
+  }
 
   function dashboardOwner() {
     if (dashboard?.style.display !== 'block' || logout?.disabled) return '';
@@ -98,7 +127,7 @@
       status.setAttribute('role', 'status');
       status.className = 'small';
       button.addEventListener('click', async () => {
-        if (button.disabled || signal.aborted) return;
+        if (button.disabled || interrupted(signal)) return;
         button.disabled = true;
         status.textContent = ' Saving…';
         try {
@@ -107,18 +136,18 @@
             headers: { 'Content-Type': 'application/json', 'X-Portal-CSRF': token },
             body: JSON.stringify({ resource_id: card.dataset.resourceId }),
           });
-          if (signal.aborted) return;
+          if (interrupted(signal)) return;
           if (response.status === 401 || response.status === 403) {
             await refresh();
             return;
           }
           const receipt = await response.json();
           if (!response.ok || !receipt.ok || receipt.status !== 'saved') throw new Error('Save failed');
-          if (signal.aborted) return;
+          if (interrupted(signal)) return;
           button.textContent = 'Saved';
           status.textContent = ' Saved to My Resources.';
         } catch {
-          if (signal.aborted) return;
+          if (interrupted(signal)) return;
           status.textContent = ' Could not confirm the save. Try again.';
           button.disabled = false;
         }
@@ -148,7 +177,7 @@
       remove.textContent = 'Remove';
       remove.setAttribute('aria-label', 'Remove ' + title.textContent);
       remove.addEventListener('click', async () => {
-        if (remove.disabled || signal.aborted) return;
+        if (remove.disabled || interrupted(signal)) return;
         remove.disabled = true;
         try {
           const res = await fetch(endpoint, {
@@ -156,18 +185,18 @@
             headers: { 'Content-Type': 'application/json', 'X-Portal-CSRF': token },
             body: JSON.stringify({ resource_id: item.resourceId }),
           });
-          if (signal.aborted) return;
+          if (interrupted(signal)) return;
           if (res.status === 401 || res.status === 403) return refresh();
           const receipt = await res.json();
           if (!res.ok || !receipt.ok || receipt.status !== 'removed') throw new Error('Remove failed');
-          if (signal.aborted) return;
+          if (interrupted(signal)) return;
           const nextButton = (row.nextElementSibling || row.previousElementSibling)?.querySelector('button');
           row.remove();
           status.textContent = 'Resource removed.';
           showEmpty();
           (nextButton || document.querySelector('#portalResourcesCard a[href="resources.html"]'))?.focus();
         } catch {
-          if (signal.aborted) return;
+          if (interrupted(signal)) return;
           remove.disabled = false;
           status.textContent = 'Could not confirm removal. Try again.';
         }
@@ -184,7 +213,7 @@
   async function refresh() {
     clearControls();
     const owner = dashboardOwner();
-    if (logoutPending || document.hidden || (!cards.length && !panel) || (panel && !owner)) return;
+    if ((!channel && !storage) || logoutPending() || document.hidden || (!cards.length && !panel) || (panel && !owner)) return;
     active = new AbortController();
     const { signal } = active;
     const saved = new Map();
@@ -192,9 +221,10 @@
     let cursor = null;
     try {
       do {
+        if (interrupted(signal)) return;
         const url = cursor ? endpoint + '?cursor=' + encodeURIComponent(cursor) : endpoint;
         const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', signal });
-        if (signal.aborted) return;
+        if (interrupted(signal)) return;
         if (response.status === 401 && !cursor) break;
         if (!response.ok) return;
         const page = await response.json();
@@ -204,7 +234,7 @@
         for (const item of page.items) saved.set(item.resourceId, item);
         cursor = page.nextCursor;
       } while (cursor);
-      if (!signal.aborted) {
+      if (!interrupted(signal)) {
         if (panel && token && dashboardOwner() === owner) showList(saved.values(), token, signal);
         for (const card of cards) addControl(card, token, saved.has(card.dataset.resourceId), signal);
       }
