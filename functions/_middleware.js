@@ -1,8 +1,10 @@
+import {isRespitePath, isRespiteTestOrigin} from './_lib/respite-http.mjs';
 import { setVerifiedPublisher, isPublisherPayload, publisherRouteAllowed } from './_lib/publisher-identity.mjs';
 import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
-import { recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
+import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
 import { setVerifiedAccessStaffActor, confirmationActor } from './_lib/agent-confirmation.mjs';
+import { isRespiteQaHost, isRespiteQaRequest, readRespiteQaQualification, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
 
 // Root middleware: (1) baseline security headers on every response, and
 // (2) fail-closed auth on the staff/agent console surfaces via real Cloudflare
@@ -163,7 +165,10 @@ function withSecurityHeaders(resp, hostname, pathname = '', method = '') {
   if (!PRODUCTION_HOSTNAMES.has(hostname)) {
     h.set('X-Robots-Tag', 'noindex, nofollow');
   }
-  if (/\.(?:js|css)$/i.test(pathname) && !/\bno-store\b/i.test(h.get('Cache-Control') || '')) {
+  if (isRespiteQaHost(hostname) || isRespitePath(pathname, 'owner') || isRespitePath(pathname, 'staff')) {
+    h.set('Cache-Control', 'no-store');
+  }
+  if (/\.(?:m?js|css)$/i.test(pathname) && !/\bno-store\b/i.test(h.get('Cache-Control') || '')) {
     h.set('Cache-Control', 'no-cache, must-revalidate');
   }
   h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -249,12 +254,31 @@ export async function onRequest(context) {
     CONSOLE_API_PREFIXES.some((p) => matchesPrefix(path, p)) ||
     CONSOLE_PAGE_SET.has(normalizePagePath(path));
 
+  let qaAccess;
+  if (isRespiteQaRequest(url, env)) {
+    const qualification = readRespiteQaQualification(url, env);
+    if (!qualification || isDraftPreview
+        || (path.startsWith('/api/') && !respiteQaPortalPath(path) && !isRespitePath(path, 'staff'))) {
+      return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+    }
+    qaAccess = await verifyAccessJwt(request.headers.get('Cf-Access-Jwt-Assertion'), {
+      teamDomain: env.CF_ACCESS_TEAM_DOMAIN, aud: env.CF_ACCESS_AUD,
+    });
+    const actor = setRespiteQaActor(context.data, qaAccess, qualification);
+    if (!actor || (isConsole && actor.email !== qualification.staffEmail)
+        || (!['GET', 'HEAD'].includes(request.method) && !path.startsWith('/api/'))) {
+      return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+    }
+  }
+
+  const respiteTest = isRespitePath(path, 'staff') || (isRespiteTestOrigin(url, env)
+    && isConsole && !path.startsWith('/api/agent/publisher/'));
   if (isConsole || isDraftPreview) {
     if (isDraftPreview && env.ENVIRONMENT !== 'preview') {
       return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     }
     // Non-prod escape for console only (never grants confirmationActor or draft preview access).
-    if (isConsole && !isDraftPreview && !path.startsWith('/api/agent/publisher/') && env.ALLOW_DEV_CONSOLE === '1') {
+    if (isConsole && !isDraftPreview && !path.startsWith('/api/agent/publisher/') && !respiteTest && env.ALLOW_DEV_CONSOLE === '1') {
       return withSecurityHeaders(await next(), url.hostname, path, request.method);
     }
     // Real verification. Fail closed until Cloudflare Access is configured.
@@ -262,18 +286,29 @@ export async function onRequest(context) {
     const aud = env.CF_ACCESS_AUD;
     if (!teamDomain || !aud) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     const token = request.headers.get('Cf-Access-Jwt-Assertion');
-    const payload = await verifyAccessJwt(token, { teamDomain, aud });
+    const payload = qaAccess ?? await verifyAccessJwt(token, { teamDomain, aud });
     if (!payload) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     if (isPublisherPayload(payload, env)) {
-      if (!publisherRouteAllowed(request, env)) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+      if (respiteTest || !publisherRouteAllowed(request, env)) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
       setVerifiedPublisher(context.data, true);
     } else {
       if (path.startsWith('/api/agent/publisher/')) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-      const refused = await staffGate(env, payload);
-      if (refused) return withSecurityHeaders(refused, url.hostname, path, request.method);
-      setVerifiedAccessStaffActor(context.data, normalizeEmail(payload.email));
+      const actor = normalizeEmail(payload.email);
+      const expiry = typeof payload.exp === 'number' ? payload.exp * 1000 : undefined;
+      if (!respiteTest) {
+        const refused = await staffGate(env, payload);
+        if (refused) return withSecurityHeaders(refused, url.hostname, path, request.method);
+        setVerifiedAccessStaffActor(context.data, actor, expiry);
+      } else if (actor && !payload.common_name) {
+        try {
+          const member = await getStaffMember(env.LEGACY_DB, actor);
+          if (member?.status === 'active' && member.email === actor && ['staff', 'admin'].includes(member.role)) {
+            setVerifiedAccessStaffActor(context.data, actor, expiry);
+          }
+        } catch { /* Unavailable trial Staff admission stays closed. */ }
+      }
     }
-    if (isDraftPreview && !confirmationActor(context.data)) {
+    if ((isDraftPreview || respiteTest) && !confirmationActor(context.data)) {
       return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     }
     if (isProtectedPreviewRender) {
