@@ -229,12 +229,15 @@ test('support-group sign-up is a named native dialog with only name/email, then 
   assert.doesNotMatch(panel, /Join an upcoming session/);
   assert.match(panel, /data-action="toggle-support-group-sessions" aria-controls="supportGroupSessions" aria-expanded="false" hidden>View upcoming sessions<\/button>/);
   const expected = [['2026-11-04', 'November 4'], ['2026-11-11', 'November 11'], ['2026-11-18', 'November 18'],
-    ['2026-12-02', 'December 2'], ['2026-12-09', 'December 9'], ['2026-12-16', 'December 16'], ['2026-12-30', 'December 30']];
+    ['2026-12-02', 'December 2'], ['2026-12-09', 'December 9'], ['2026-12-16', 'December 16'],
+    ['2027-01-06', 'January 6'], ['2027-01-13', 'January 13'], ['2027-01-20', 'January 20'], ['2027-01-27', 'January 27'],
+    ['2027-02-03', 'February 3'], ['2027-02-10', 'February 10'], ['2027-02-17', 'February 17'], ['2027-02-24', 'February 24']];
+  assert.deepEqual(Array.from(panel.matchAll(/<li data-date="([^"]+)">/g), ([, iso]) => iso), expected.map(([iso]) => iso));
   for (const [iso, day] of expected) {
     const date = `Wednesday, ${day} · 5–6 PM`;
     assert.ok(panel.includes(`<li data-date="${iso}"><button type="button" class="session-link" data-action="open-support-group-interest" data-session="${date}" data-session-date="${iso}" aria-haspopup="dialog" aria-controls="supportGroupInterestModal">${date}</button>`), date);
   }
-  assert.doesNotMatch(panel, /December 23|2026-12-23/);
+  assert.doesNotMatch(panel, /December (23|30)|2026-12-(23|30)/);
   assert.match(dialog, /<p class="session-note" id="supportGroupSession" hidden><\/p>/);
   assert.doesNotMatch(panel, /November 25/);
 });
@@ -435,7 +438,7 @@ test('support-group: clicking a session date shows it in the form and saves it w
 test('support-group dates: past sessions hide, only the next shows until "View upcoming sessions" expands the rest', () => {
   const app = file('app.js');
   const source = app.slice(0, app.indexOf('/* ---------- Resource hub:'));
-  const isos = ['2026-11-04', '2026-11-11', '2026-11-18', '2026-12-02', '2026-12-30'];
+  const isos = ['2026-11-04', '2026-11-11', '2026-11-18', '2026-12-02', '2027-02-24'];
   const items = isos.map(iso => ({ hidden: false, getAttribute: name => (name === 'data-date' ? iso : null) }));
   const list = { querySelectorAll: () => items };
   const more = { hidden: true, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, getAttribute(k) { return this.attrs[k]; } };
@@ -452,10 +455,10 @@ test('support-group dates: past sessions hide, only the next shows until "View u
   context.applySupportGroupSessions(true, '2026-11-12');
   assert.deepEqual(items.map(i => i.hidden), [true, true, false, false, false], 'expanded shows every upcoming date, never past ones');
   assert.equal(more.attrs['aria-expanded'], 'true');
-  context.applySupportGroupSessions(false, '2026-12-30');
+  context.applySupportGroupSessions(false, '2027-02-24');
   assert.deepEqual(items.map(i => i.hidden), [true, true, true, true, false]);
   assert.equal(more.hidden, true, 'no "View upcoming sessions" link when only one date is left');
-  context.applySupportGroupSessions(false, '2027-01-01');
+  context.applySupportGroupSessions(false, '2027-02-25');
   assert.ok(items.every(i => i.hidden));
   assert.equal(none.classList.on, false, 'shows "New session dates are coming soon." when none are left');
 });

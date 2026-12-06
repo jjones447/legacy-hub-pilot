@@ -10,7 +10,8 @@ test('membership and Google Meet signup move without changing fields, validation
  assert.equal(form(pe,'supportGroupInterestForm'),form(old,'supportGroupInterestForm'));
  assert.match(sanctuary,/id="membership"/);assert.match(membership,/data-action="open-membership"/);
  assert.match(pe,/id="support-group"/);assert.match(pe,/meet.google.com\/dmc-orwi-afk/);
- const dates=s=>[...s.matchAll(/<li data-date="([^"]+)"/g)].map(m=>m[1]);assert.deepEqual(dates(pe),dates(old));
+ const dates=s=>[...s.matchAll(/<li data-date="([^"]+)"/g)].map(m=>m[1]);
+ assert.deepEqual(dates(pe).filter(date=>date.startsWith('2026-')),dates(old).filter(date=>date!=='2026-12-30'));
 });
 test('retirement has both HTTP spellings, browser fragment routing and no-JS membership fallback',()=>{
  assert.equal(existsSync(new URL('../programs.html',import.meta.url)),false);
