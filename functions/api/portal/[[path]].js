@@ -1,7 +1,20 @@
+import {isRespitePath, respiteRequest} from '../../_lib/respite-http.mjs';
+import { getRespiteQaActor, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_SESSION_PATH,
+  respiteQaPortalPath } from '../../_lib/respite-qa-qualification.mjs';
+import { respiteTrialFixtureIsActive } from '../../_lib/respite-trial-write.mjs';
+import {portalSessionValue, supportSessionProof, matchesSupportSession} from '../../_lib/support-session-proof.mjs';
+import { testInboxCapture, insertCapturedToken, deliverCapturedToken } from '../../_lib/portal-test-inbox.mjs';
 // GET/POST /api/portal/[[path]] — Magic-link authentication and gated caregiver portal API endpoints (slice 09).
 import { checkIpRequestLimit, IP_LIMITS } from '../_shared.mjs';
 import { canSendEmail, isPreviewMailOptIn, sendEmail, signInEmail } from '../../_lib/email.js';
 import { QUESTIONS, validateCheckin, recordCheckin, caregiverHistory, isCheckinDue, CHECKIN_EVERY_DAYS } from '../../_lib/wellness.js';
+import { isSavedResourceId, saveResource, removeSavedResource } from '../../_lib/domain/saved-resources.mjs';
+import { findResourceCard } from '../../_lib/resource-cards.mjs';
+import { listSavedResourcePage } from '../../_lib/saved-resource-page.mjs';
+import { loadCaregiverProfile, saveCaregiverProfile, validateProfilePatch, readProfileBody } from '../../_lib/caregiver-profile.js';
+import { PROFILE_SECTIONS } from '../../_lib/caregiver-profile-fields.js';
+import { createOwnerSupportRequest, readOwnerSupportRequests } from '../../_lib/portal-support-request-store.mjs';
+import { supportRequestBoundary, readSupportRequestBody, supportRequestStatus } from '../../_lib/portal-support-request-http.mjs';
 
 async function getHmacSha256(message, secret) {
   const enc = new TextEncoder();
@@ -58,9 +71,15 @@ function json(obj, status = 200) {
 // portal access there, including redemption of old dev links and old sessions.
 // Public pages and the separate staff Access routes are unaffected. This is not
 // production session revocation, and the retired dev-link flag cannot bypass it.
-function previewPortalDisabled(env) {
+function previewPortalDisabled(env, request) {
   if (env.ENVIRONMENT === 'development') return true;
-  if (env.ENVIRONMENT === 'preview') return !isPreviewMailOptIn(env);
+  if (env.ENVIRONMENT === 'preview') {
+    const origin = new URL(request.url).origin;
+    return !isPreviewMailOptIn(env) || ![
+      'https://customer-test.legacy-hub-5qo.pages.dev',
+      'https://staging.legacy-hub-5qo.pages.dev',
+    ].includes(origin);
+  }
   return false;
 }
 
@@ -81,6 +100,21 @@ async function hasNonarchivedCaregiver(db, caregiverId) {
 }
 
 const CLEARED_SESSION_COOKIE = 'portal_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+
+function savedResourceOrigin(origin) {
+  return origin === 'https://customer-test.legacy-hub-5qo.pages.dev' ||
+    origin === 'https://staging.legacy-hub-5qo.pages.dev';
+}
+
+// A previously requested logout holds bookmark reads until a session transition succeeds.
+function setPortalSession(response, request, cookie) {
+  response.headers.set('Set-Cookie', cookie);
+  if (savedResourceOrigin(new URL(request.url).origin)) {
+    response.headers.append('Set-Cookie', '__Host-legacy_saved_logout=; Secure; SameSite=Strict; Path=/; Max-Age=0');
+  }
+  return response;
+}
+
 const CONFIRM_COOKIE = '__Host-portal_confirm';
 const OPAQUE_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
 const CONFIRM_NONCE = /^[A-Za-z0-9_-]{43}$/;
@@ -152,9 +186,7 @@ async function confirmationPage(request, token, secret) {
   } });
 }
 
-async function confirmationToken(request, secret) {
-  const nonce = confirmationCookieNonce(request);
-  if (!nonce || (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return null;
+async function readPortalBodyBytes(request) {
   const reader = request.body?.getReader();
   if (!reader) return null;
   const chunks = [];
@@ -171,6 +203,14 @@ async function confirmationToken(request, secret) {
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  return bytes;
+}
+
+async function confirmationToken(request, secret) {
+  const nonce = confirmationCookieNonce(request);
+  if (!nonce || (request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase() !== 'application/x-www-form-urlencoded') return null;
+  const bytes = await readPortalBodyBytes(request);
+  if (!bytes) return null;
   const form = new URLSearchParams(new TextDecoder().decode(bytes));
   if ([...form.keys()].sort().join(',') !== 'csrf,proof,token') return null;
   const token = form.get('token'), csrf = form.get('csrf'), proof = form.get('proof');
@@ -202,25 +242,65 @@ function htmlErrorPage(message) {
   });
 }
 
-async function parseSessionCookie(cookieHeader, secret) {
-  if (!cookieHeader) return null;
-  const match = cookieHeader.match(/portal_session=([^;]+)/);
-  if (!match) return null;
-  const sessionVal = decodeURIComponent(match[1]);
-  const parts = sessionVal.split(':');
+async function verifiedPortalSession(cookieHeader, secret) {
+  const value = portalSessionValue(cookieHeader);
+  if (!value) return null;
+  const parts = value.split(':');
   if (parts.length !== 3) return null;
   const [caregiverId, exp, signature] = parts;
-  // SEC-3: domain-separate session vs magic-link. A session cookie is signed over
-  // `session:<payload>`; an opaque magic-link token pasted as a cookie is not an
-  // `id:exp:session-hmac` value and cannot establish a session.
-  const computedSig = await getHmacSha256(`session:${caregiverId}:${exp}`, secret);
-  if (!constantTimeEqual(computedSig, signature)) return null;
-  const expMs = Number(exp);
-  if (!Number.isFinite(expMs) || Date.now() > expMs) return null;
-  return caregiverId;
+  const expiresAtMs = Number(exp);
+  if (!caregiverId || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
+  const expected = await getHmacSha256(`session:${caregiverId}:${exp}`, secret);
+  return constantTimeEqual(expected, signature) ? { caregiverId, expiresAtMs } : null;
 }
 
-async function redeemToken(token, env, secret) {
+async function respiteQaBoundary(request, env, data, url) {
+  const qualification = readRespiteQaQualification(url, env);
+  const actor = qualification && getRespiteQaActor(data, qualification);
+  if (!actor || isRespiteQaStaffServiceActor(actor) || !respiteQaPortalPath(url.pathname)) return json({ok:false,error:'forbidden'},403);
+  if (url.pathname === '/api/portal/logout' && request.method === 'POST') return null;
+  // The control service token checks its own session and isolation: reads, bootstrap and sign-out only.
+  if (actor.serviceRole === 'control' && !['GET', 'HEAD'].includes(request.method)
+      && url.pathname !== RESPITE_QA_SESSION_PATH) return json({ok:false,error:'forbidden'},403);
+  if (!await respiteTrialFixtureIsActive(env.LEGACY_DB, actor.caregiverId, true)) return json({ok:false,error:'forbidden'},403);
+  if (url.pathname !== RESPITE_QA_SESSION_PATH) {
+    const session = await verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET);
+    if (!session) return json({ok:false,error:'unauthorized'},401);
+    return session.caregiverId === actor.caregiverId && session.expiresAtMs <= actor.expiresAtMs
+      ? null : json({ok:false,error:'forbidden'},403);
+  }
+  if (url.search) return json({ok:false,error:'not_found'},404);
+  if (request.method === 'HEAD') return new Response(null, {headers:confirmationHeaders()});
+  if (request.method === 'GET') {
+    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Respite QA sign-in</title>
+<h1>Respite QA sign-in</h1><p>This session uses the synthetic caregiver assigned to your Access identity.</p>
+<form method="post" action="${RESPITE_QA_SESSION_PATH}"><button>Open the caregiver portal</button></form></html>`, {
+      headers: confirmationHeaders(),
+    });
+  }
+  if (request.method !== 'POST' || request.headers.get('Origin') !== url.origin
+      || request.headers.get('Sec-Fetch-Site') !== 'same-origin') return json({ok:false,error:'forbidden'},403);
+  const expiresAtMs = Math.min(actor.expiresAtMs, Date.now() + 15 * 60 * 1000);
+  const maxAge = Math.floor((expiresAtMs - Date.now()) / 1000);
+  if (maxAge < 1) return json({ok:false,error:'forbidden'},403);
+  const payload = `${actor.caregiverId}:${expiresAtMs}`;
+  const signature = await getHmacSha256(`session:${payload}`, env.PORTAL_TOKEN_SECRET);
+  return new Response(null, {status:303, headers:{
+    Location:'/portal', 'Cache-Control':'no-store',
+    'Set-Cookie':`portal_session=${encodeURIComponent(`${payload}:${signature}`)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}`,
+  }});
+}
+
+async function parseSessionCookie(cookieHeader, secret) {
+  return (await verifiedPortalSession(cookieHeader, secret))?.caregiverId ?? null;
+}
+
+const profileSessionScope = 'profile-session-v1';
+function matchesProfileSession(request, owner) {
+  return matchesSupportSession(request, 'owner', owner, profileSessionScope, 'X-Profile-Session');
+}
+
+async function redeemToken(token, env, secret, request) {
   const tokenHash = await sha256(token);
   const tokenRow = await env.LEGACY_DB
     .prepare(`SELECT caregiver_id, used, expires_at FROM portal_token WHERE token_hash = ?`)
@@ -247,10 +327,68 @@ async function redeemToken(token, env, secret) {
   const sessionPayload = `${caregiverId}:${sessionExp}`;
   const sessionSig = await getHmacSha256(`session:${sessionPayload}`, secret);
   const cookieValue = encodeURIComponent(`${sessionPayload}:${sessionSig}`);
-  return new Response(null, { status: 302, headers: {
-    'Cache-Control': 'no-store', 'Location': '/portal.html',
-    'Set-Cookie': `portal_session=${cookieValue}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7200`,
-  } });
+  const response = new Response(null, { status: 302, headers: { 'Cache-Control': 'no-store', Location: '/portal.html' } });
+  return setPortalSession(response, request, `portal_session=${cookieValue}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7200`);
+}
+
+function savedResourcesEnabled(env, url) {
+  return env.PORTAL_SAVED_RESOURCES_ENABLED === '1' && env.ENVIRONMENT === 'preview'
+    && savedResourceOrigin(url.origin) && url.pathname === '/api/portal/saved-resources';
+}
+
+function savedResourcesProof(session, secret) {
+  return getHmacSha256(`saved-resource-write:${session.caregiverId}:${session.expiresAtMs}`, secret);
+}
+
+async function changeSavedResource({ request, env }, operation) {
+  try {
+    const url = new URL(request.url);
+    if (!savedResourcesEnabled(env, url)) return json({ ok: false, error: 'not_found' }, 404);
+    if (previewPortalDisabled(env, request)) return previewUnavailable();
+    if (url.search) return json({ ok: false, error: 'invalid_query' }, 400);
+    if (request.headers.get('Origin') !== url.origin || request.headers.get('Sec-Fetch-Site') !== 'same-origin') {
+      return json({ ok: false, error: 'forbidden' }, 403);
+    }
+    if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return json({ ok: false, error: 'unsupported_media_type' }, 415);
+    }
+    const secret = env.PORTAL_TOKEN_SECRET;
+    if (!secret) return json({ ok: false, error: 'auth_not_configured' }, 503);
+    const session = await verifiedPortalSession(request.headers.get('Cookie'), secret);
+    if (!session) return json({ ok: false, error: 'unauthorized' }, 401);
+    const proof = request.headers.get('X-Portal-CSRF') || '';
+    if (!constantTimeEqual(proof, await savedResourcesProof(session, secret))) return json({ ok: false, error: 'forbidden' }, 403);
+
+    const bytes = await readPortalBodyBytes(request);
+    if (!bytes) return json({ ok: false, error: 'invalid_body' }, 400);
+    let body;
+    try {
+      body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    } catch {
+      return json({ ok: false, error: 'invalid_body' }, 400);
+    }
+    if (!body || Object.keys(body).length !== 1 || !isSavedResourceId(body.resource_id)) {
+      return json({ ok: false, error: 'invalid_body' }, 400);
+    }
+
+    if (operation === saveResource && !findResourceCard(body.resource_id)) {
+      return json({ ok: false, error: 'unavailable' }, 404);
+    }
+    const result = await operation(env.LEGACY_DB, session, body.resource_id);
+    if (result.status === 'unauthorized') return json({ ok: false, error: 'unauthorized' }, 401);
+    if (result.status === 'unavailable') return json({ ok: false, error: 'unavailable' }, 404);
+    return json({ ok: true, ...result });
+  } catch {
+    return json({ ok: false, error: 'internal_error' }, 500);
+  }
+}
+
+export function onRequestPut(context) {
+  return changeSavedResource(context, saveResource);
+}
+
+export function onRequestDelete(context) {
+  return changeSavedResource(context, removeSavedResource);
 }
 
 export async function onRequestHead(context) {
@@ -258,19 +396,55 @@ export async function onRequestHead(context) {
   return new Response(null, { status: response.status, headers: response.headers });
 }
 
-export async function onRequestGet({ request, env }) {
+export async function onRequestGet({ request, env, data }) {
   try {
     const url = new URL(request.url);
     const pathSegments = url.pathname.split('/').filter(Boolean);
     const action = pathSegments[pathSegments.length - 1];
 
+    if (action === 'saved-resources' && !savedResourcesEnabled(env, url)) {
+      return json({ ok: false, error: 'not_found' }, 404);
+    }
+
     // Before secret, token, cookie or database access: existing preview bearer
     // credentials must not unlock caregiver records after this containment.
-    if (previewPortalDisabled(env)) return previewUnavailable();
+    if (isRespiteQaRequest(url, env)) {
+      const refused = await respiteQaBoundary(request, env, data, url);
+      if (refused) return refused;
+    } else if (previewPortalDisabled(env, request)) return previewUnavailable();
+
+    if (isRespitePath(url.pathname, 'owner')) {
+      return respiteRequest({request, env, readOwnerSession: () => env.PORTAL_TOKEN_SECRET
+        ? verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET) : null});
+    }
+
+    if (action === 'profile' && (env.PORTAL_PROFILE_ENABLED !== '1'
+        || url.pathname !== '/api/portal/profile' || url.search)) return json({ ok: false, error: 'not_found' }, 404);
+
+    if (action === 'support-requests') {
+      const refusal = supportRequestBoundary(request, env);
+      if (refusal) return json({ ok: false, error: refusal.error }, refusal.status);
+    }
 
     const secret = env.PORTAL_TOKEN_SECRET;
     if (!secret) {
       return json({ ok: false, error: 'auth_not_configured' }, 503);
+    }
+
+    if (action === 'saved-resources') {
+      const session = await verifiedPortalSession(request.headers.get('Cookie'), secret);
+      if (!session) return json({ ok: false, error: 'unauthorized' }, 401);
+      if ([...url.searchParams.keys()].some(key => key !== 'cursor') || url.searchParams.getAll('cursor').length > 1) {
+        return json({ ok: false, error: 'invalid_query' }, 400);
+      }
+      const page = await listSavedResourcePage(env.LEGACY_DB, session, secret, url.searchParams.get('cursor'));
+      if (page.status !== 'ok') return json({ ok: false, error: page.status }, page.status === 'unauthorized' ? 401 : 400);
+      const csrfToken = await savedResourcesProof(session, secret);
+      const items = page.items.map(item => {
+        const card = item.available && findResourceCard(item.resourceId);
+        return card ? { ...item, ...card } : { ...item, available: false, title: null, href: null };
+      });
+      return json({ ok: true, caregiverId: session.caregiverId, items, nextCursor: page.nextCursor, csrfToken });
     }
 
     if (action === 'verify') {
@@ -282,10 +456,43 @@ export async function onRequestGet({ request, env }) {
       return await confirmationPage(request, token, secret);
     }
 
+    if (action === 'support-requests') {
+      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      if (caregiverId && !await matchesSupportSession(request, 'owner', caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
+      if (!caregiverId || !await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      const requests = await readOwnerSupportRequests(env.LEGACY_DB, caregiverId);
+      return json({ ok: true, requests });
+    }
+
+    if (action === 'profile') {
+      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!await matchesProfileSession(request, caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
+      if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      const profile = await loadCaregiverProfile(env.LEGACY_DB, caregiverId);
+      return profile ? json({ ok: true, profile, sections: PROFILE_SECTIONS }) : json({ ok: false, error: 'unauthorized' }, 401);
+    }
+
     if (action === 'me') {
       const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
       if (!caregiverId) {
         return json({ ok: false, error: 'unauthorized' }, 401);
+      }
+
+      if (url.pathname === '/api/portal/me' && url.search === '?profile=1') {
+        if (env.PORTAL_PROFILE_ENABLED !== '1') return json({ ok: false, error: 'not_found' }, 404);
+        if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+        const proof = await supportSessionProof(request, 'owner', caregiverId, profileSessionScope);
+        return proof ? json({ ok: true, profile: { id: caregiverId }, profile_session: proof })
+          : json({ ok: false, error: 'unauthorized' }, 401);
+      }
+
+      if (url.pathname === '/api/portal/me' && url.search === '?support=1') {
+        const owner = await env.LEGACY_DB.prepare("SELECT id FROM caregiver WHERE id = ? AND status != 'archived'").bind(caregiverId).first();
+        if (!owner) return json({ ok: false, error: 'profile_not_found' }, 404);
+        const enabled = env.PORTAL_SUPPORT_REQUEST_ENABLED === '1';
+        return json({ ok: true, profile: { id: owner.id }, capabilities: { support_requests: enabled },
+          ...(enabled ? {support_session: await supportSessionProof(request, 'owner', owner.id)} : {}) });
       }
 
       // Get profile
@@ -349,21 +556,35 @@ export async function onRequestGet({ request, env }) {
   }
 }
 
-export async function onRequestPost({ request, env }) {
+export async function onRequestPost({ request, env, data }) {
   try {
     const url = new URL(request.url);
     const pathSegments = url.pathname.split('/').filter(Boolean);
     const action = pathSegments[pathSegments.length - 1];
 
-    if (previewPortalDisabled(env)) {
+    if (isRespiteQaRequest(url, env)) {
+      const refused = await respiteQaBoundary(request, env, data, url);
+      if (refused) return refused;
+    } else if (previewPortalDisabled(env, request)) {
       // Allow local cookie clearing without resolving the old preview identity,
       // consulting the database or relying on a configured signing secret.
       if (action === 'logout') {
-        const response = json({ ok: true });
-        response.headers.set('Set-Cookie', CLEARED_SESSION_COOKIE);
-        return response;
+        return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
       }
       return previewUnavailable();
+    }
+
+    if (isRespitePath(url.pathname, 'owner')) {
+      return respiteRequest({request, env, readOwnerSession: () => env.PORTAL_TOKEN_SECRET
+        ? verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET) : null});
+    }
+
+    // Profile is browser-only: strict origin plus JSON rejects simple form CSRF.
+    // Keep the initial storage slice off until full source/review/TEST qualification.
+    if (action === 'profile') {
+      if (env.PORTAL_PROFILE_ENABLED !== '1' || url.pathname !== '/api/portal/profile' || url.search) return json({ ok: false, error: 'not_found' }, 404);
+      if (request.headers.get('Origin') !== url.origin) return json({ ok: false, error: 'forbidden' }, 403);
+      if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') return json({ ok: false, error: 'invalid_content_type' }, 415);
     }
 
     // Incremental browser-origin defense for known production POST actions.
@@ -384,6 +605,11 @@ export async function onRequestPost({ request, env }) {
       }
     }
 
+    if (action === 'support-requests') {
+      const refusal = supportRequestBoundary(request, env);
+      if (refusal) return json({ ok: false, error: refusal.error }, refusal.status);
+    }
+
     const secret = env.PORTAL_TOKEN_SECRET;
     if (!secret) {
       return json({ ok: false, error: 'auth_not_configured' }, 503);
@@ -392,10 +618,11 @@ export async function onRequestPost({ request, env }) {
     if (action === 'verify') {
       const token = await confirmationToken(request, secret);
       if (!token) return json({ ok: false, error: 'forbidden' }, 403);
-      return await redeemToken(token, env, secret);
+      return await redeemToken(token, env, secret, request);
     }
 
     if (action === 'login') {
+      const capture = testInboxCapture(data, request, env);
       const limited = await checkIpRequestLimit(env.LEGACY_DB, request, IP_LIMITS.portalLogin);
       if (!limited.ok) {
         return json({ ok: false, error: limited.error }, limited.status);
@@ -410,7 +637,7 @@ export async function onRequestPost({ request, env }) {
       const emailEnabled = canSendEmail(env);
       // Deployment-wide readiness is checked before membership lookup, so the
       // unavailable response cannot reveal whether this address is registered.
-      if (!emailEnabled) {
+      if (!emailEnabled && !capture) {
         const reason = 'email_not_configured';
         try {
           await env.LEGACY_DB.prepare(`
@@ -424,6 +651,7 @@ export async function onRequestPost({ request, env }) {
       }
 
       const normalizedEmail = email.toLowerCase().trim();
+      if (capture && normalizedEmail !== capture.email) return json({ ok:false, error:'forbidden' },403);
       const emailHash = await sha256(normalizedEmail);
 
       // Basic rate limiting via audit_log
@@ -452,17 +680,27 @@ export async function onRequestPost({ request, env }) {
 
       if (caregiver) {
         // Mint a single-use, short-TTL (~15 min) opaque token
-        const expiresAt = Date.now() + 15 * 60 * 1000;
+        const expiresAt = Date.now() + (capture ? 5 : 15) * 60 * 1000;
         const tokenValue = randomToken();
 
         const tokenHash = await sha256(tokenValue);
         const expiresAtIso = new Date(expiresAt).toISOString().replace('T', ' ').slice(0, 19);
 
         // Store hash in portal_token table
-        await env.LEGACY_DB
-          .prepare(`INSERT INTO portal_token (token_hash, caregiver_id, expires_at, used) VALUES (?, ?, ?, 0)`)
-          .bind(tokenHash, caregiver.id, expiresAtIso)
-          .run();
+        if (capture) {
+          if (caregiver.id !== capture.id) return json({ ok:false, error:'forbidden' },403);
+          await insertCapturedToken(capture, tokenHash, expiresAtIso);
+        } else {
+          await env.LEGACY_DB
+            .prepare(`INSERT INTO portal_token (token_hash, caregiver_id, expires_at, used) VALUES (?, ?, ?, 0)`)
+            .bind(tokenHash, caregiver.id, expiresAtIso)
+            .run();
+        }
+        if (capture) {
+          const link = `${new URL(request.url).origin}/api/portal/verify?token=${encodeURIComponent(tokenValue)}`;
+          await deliverCapturedToken(capture, link, tokenHash, expiresAt);
+          return json({ ok:true });
+        }
 
         // Production: email the link. The response stays the same generic { ok: true } whether or
         // not the email went, so the page never reveals who is a Legacy client.
@@ -488,6 +726,27 @@ export async function onRequestPost({ request, env }) {
       }
 
       return json(responseObj);
+    }
+
+    if (action === 'support-requests') {
+      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      if (caregiverId && !await matchesSupportSession(request, 'owner', caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
+      if (!caregiverId || !await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      // Only this verified server owner reaches the writer. The writer rechecks
+      // nonarchived eligibility at write time; this precheck is not a lock.
+      const result = await createOwnerSupportRequest(env.LEGACY_DB, caregiverId, await readSupportRequestBody(request));
+      return json(result, supportRequestStatus(result));
+    }
+
+    if (action === 'profile') {
+      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!await matchesProfileSession(request, caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
+      if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      const patch = validateProfilePatch(await readProfileBody(request));
+      if (!patch) return json({ ok: false, error: 'invalid_profile' }, 400);
+      const result = await saveCaregiverProfile(env.LEGACY_DB, caregiverId, patch);
+      return json(result.ok ? { ok: true, revision: result.revision } : { ok: false, error: result.error }, result.status ?? 200);
     }
 
     if (action === 'wellness') {
@@ -531,14 +790,7 @@ export async function onRequestPost({ request, env }) {
           .run();
       }
 
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: {
-          'Cache-Control': 'no-store',
-          'content-type': 'application/json',
-          'Set-Cookie': CLEARED_SESSION_COOKIE
-        }
-      });
+      return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
     }
 
     return json({ ok: false, error: 'not_found' }, 404);
