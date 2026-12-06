@@ -12,11 +12,21 @@ import { onRequestPost as postTranscribe } from './transcribe.js';
 import { confirmationActor, draftOwner, ownsDraft, confirmationBinding, confirmationAudit, matchesPersistedPreview } from '../../_lib/agent-confirmation.mjs';
 import { createWebJob, enabled as webJobsEnabled } from '../../_lib/assistant-web-jobs.mjs';
 import { converse } from './_conversation.mjs';
+import { readBoundedJson } from '../../_lib/site-helper-knowledge.mjs';
+import { staffContext, staffGuide } from '../../_lib/site-helper-staff.mjs';
 
 export async function onRequestGet({ request, env, data }) {
   if (new URL(request.url).pathname.startsWith('/api/agent/publisher/')) return approvedPublisher({ request, env, data });
   try {
     const url = new URL(request.url);
+    if (url.pathname === '/api/agent/chat/source') {
+      if (!confirmationActor(data)) return json({ ok: false, error: 'verified staff conversation required' }, 403);
+      const source = staffGuide(url.searchParams.get('id'));
+      if (!source) return json({ ok: false, error: 'guide not found' }, 404);
+      return new Response(`${source.title}\n\n${source.text}\n`, { headers: {
+        'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store',
+      } });
+    }
     const pathSegments = url.pathname.split('/').filter(Boolean); // ['api', 'agent', 'drafts' | 'changes' | 'preview']
 
     const action = pathSegments[2];
@@ -147,30 +157,14 @@ export async function onRequestPost({ request, env, data, redactErrors = false, 
 
     if (url.pathname === '/api/agent/chat') {
       if (!confirmationActor(data)) return json({ ok: false, error: 'verified staff conversation required' }, 403);
-      const reader = request.body?.getReader();
-      const chunks = [];
-      let length = 0;
-      if (reader) {
-        while (true) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          length += chunk.value.byteLength;
-          if (length > 24000) {
-            await reader.cancel();
-            return json({ ok: false, error: 'Conversation request too large' }, 413);
-          }
-          chunks.push(chunk.value);
-        }
-      }
-      const bytes = new Uint8Array(length);
-      let offset = 0;
-      for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-      const raw = new TextDecoder().decode(bytes);
-      let body;
-      try { body = JSON.parse(raw); } catch { return json({ ok: false, error: 'Invalid conversation request' }, 400); }
+      const { status, body } = await readBoundedJson(request, 24000);
+      if (status === 413) return json({ ok: false, error: 'Conversation request too large' }, status);
+      if (status !== 200) return json({ ok: false, error: 'Invalid conversation request' }, status);
       const result = await converse({ body, ai: env.AI, model: env.AGENT_MODEL || undefined,
-        gatewayUrl: env.EMP_LLM_GATEWAY_URL, gatewayKey: env.EMP_LLM_GATEWAY_KEY, backend: env.AGENT_MAPPER_BACKEND });
-      const response = json({ ok: result.status === 200, ...(result.reply ? { reply: result.reply } : { error: result.error }) }, result.status);
+        gatewayUrl: env.EMP_LLM_GATEWAY_URL, gatewayKey: env.EMP_LLM_GATEWAY_KEY, backend: env.AGENT_MAPPER_BACKEND,
+        loadSources: message => staffContext(message, env.LEGACY_DB) });
+      const response = json({ ok: result.status === 200, ...(result.reply ? { reply: result.reply } : { error: result.error }),
+        ...(result.sources ? { sources: result.sources } : {}) }, result.status);
       response.headers.set('Cache-Control', 'no-store');
       return response;
     }

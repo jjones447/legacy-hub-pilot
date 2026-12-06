@@ -2799,6 +2799,22 @@ async function sendAgentConversation(text, body) {
       return;
     }
     reply.textContent = data.reply;
+    if (Array.isArray(data.sources)) {
+      const list = document.createElement('ul');
+      list.setAttribute('aria-label', 'Sources');
+      for (const source of data.sources.slice(0, 4)) {
+        if (typeof source?.title !== 'string' || !/^(?:\/[a-z-]+\.html(?:#[a-z-]+)?|\/api\/agent\/chat\/source\?id=[a-z-]+)$/.test(source.url)) continue;
+        const item = document.createElement('li');
+        const link = document.createElement('a');
+        link.href = source.url;
+        link.textContent = source.title;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        item.appendChild(link);
+        list.appendChild(item);
+      }
+      if (list.childNodes.length) reply.appendChild(list);
+    }
     agentConversation.push({ role: 'user', content: text }, { role: 'assistant', content: data.reply.slice(0, 4000) });
     while (agentConversation.length > 10 || agentConversation.reduce((n, turn) => n + turn.content.length, 0) > 16000) agentConversation.splice(0, 2);
   } catch {
