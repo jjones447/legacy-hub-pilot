@@ -4,7 +4,7 @@ import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
 import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
 import { setVerifiedAccessStaffActor, confirmationActor } from './_lib/agent-confirmation.mjs';
-import { isRespiteQaHost, isRespiteQaRequest, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
+import { isRespiteQaHost, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
 
 // Root middleware: (1) baseline security headers on every response, and
 // (2) fail-closed auth on the staff/agent console surfaces via real Cloudflare
@@ -255,6 +255,7 @@ export async function onRequest(context) {
     CONSOLE_PAGE_SET.has(normalizePagePath(path));
 
   let qaAccess;
+  let qaActor;
   if (isRespiteQaRequest(url, env)) {
     const qualification = readRespiteQaQualification(url, env);
     if (!qualification || isDraftPreview
@@ -264,8 +265,9 @@ export async function onRequest(context) {
     qaAccess = await verifyAccessJwt(request.headers.get('Cf-Access-Jwt-Assertion'), {
       teamDomain: env.CF_ACCESS_TEAM_DOMAIN, aud: env.CF_ACCESS_AUD,
     });
-    const actor = setRespiteQaActor(context.data, qaAccess, qualification);
-    if (!actor || (isConsole && actor.email !== qualification.staffEmail)
+    qaActor = setRespiteQaActor(context.data, qaAccess, qualification);
+    if (!qaActor || (isConsole && qaActor.email !== qualification.staffEmail)
+        || (isRespiteQaStaffServiceActor(qaActor) && path.startsWith('/api/portal/'))
         || (!['GET', 'HEAD'].includes(request.method) && !path.startsWith('/api/'))) {
       return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     }
@@ -293,13 +295,14 @@ export async function onRequest(context) {
       setVerifiedPublisher(context.data, true);
     } else {
       if (path.startsWith('/api/agent/publisher/')) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-      const actor = normalizeEmail(payload.email);
+      // A pinned QA service token is admitted only through its mapped, already verified QA actor.
+      const actor = qaActor?.email ?? normalizeEmail(payload.email);
       const expiry = typeof payload.exp === 'number' ? payload.exp * 1000 : undefined;
       if (!respiteTest) {
         const refused = await staffGate(env, payload);
         if (refused) return withSecurityHeaders(refused, url.hostname, path, request.method);
         setVerifiedAccessStaffActor(context.data, actor, expiry);
-      } else if (actor && !payload.common_name) {
+      } else if (actor && (qaActor || !payload.common_name)) {
         try {
           const member = await getStaffMember(env.LEGACY_DB, actor);
           if (member?.status === 'active' && member.email === actor && ['staff', 'admin'].includes(member.role)) {

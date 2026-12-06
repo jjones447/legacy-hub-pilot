@@ -28,17 +28,50 @@ export function readRespiteQaQualification(url, env) {
   if (!ownerEmail || !controlEmail || ownerEmail === controlEmail || ![ownerEmail, controlEmail].includes(staffEmail)
       || typeof ownerId !== 'string' || typeof controlId !== 'string'
       || !idFormat.test(ownerId) || !idFormat.test(controlId) || ownerId === controlId) return null;
-  return {ownerEmail, controlEmail, staffEmail, ownerId, controlId};
+  const serviceTokens = readRespiteQaServiceTokens(env, staffEmail, controlEmail);
+  if (serviceTokens === undefined) return null;
+  return {ownerEmail, controlEmail, staffEmail, ownerId, controlId, serviceTokens};
+}
+
+// Nonprod QA only (#412): two exact pinned Access service tokens stand in for TEST-Staff and
+// TEST-Caregiver-Control. Off unless explicitly enabled; an enabled but incomplete or ambiguous
+// pin set closes the whole qualification (undefined) rather than falling back.
+function readRespiteQaServiceTokens(env, staffEmail, controlEmail) {
+  if (env.PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED === undefined) return null;
+  if (env.PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED !== '1' || staffEmail === controlEmail) return undefined;
+  const nameFormat = /^[a-zA-Z0-9._-]{1,256}$/;
+  const pin = role => {
+    const commonName = env[`PORTAL_RESPITE_QA_${role}_SERVICE_TOKEN_COMMON_NAME`];
+    const sub = env[`PORTAL_RESPITE_QA_${role}_SERVICE_TOKEN_SUB`] ?? '';
+    return typeof commonName === 'string' && nameFormat.test(commonName)
+      && typeof sub === 'string' && (sub === '' || nameFormat.test(sub)) ? {commonName, sub} : null;
+  };
+  const staff = pin('STAFF');
+  const control = pin('CONTROL');
+  if (!staff || !control || staff.commonName === control.commonName
+      || [staff.commonName, control.commonName].includes(env.LEGACY_PUBLISHER_CLIENT_ID)) return undefined;
+  return [{...staff, email: staffEmail, role: 'staff'}, {...control, email: controlEmail, role: 'control'}];
+}
+
+// Cloudflare's service-token assertion carries a string `sub` (empty unless pinned) and no email claim.
+function serviceTokenPin(payload, qualification) {
+  if (!payload || typeof payload !== 'object' || 'email' in payload
+      || typeof payload.common_name !== 'string' || typeof payload.sub !== 'string') return null;
+  const pinned = qualification.serviceTokens?.find(token => token.commonName === payload.common_name);
+  return pinned && payload.sub === pinned.sub ? pinned : null;
 }
 
 export function setRespiteQaActor(data, payload, qualification) {
-  const email = normalizeEmail(payload?.email);
+  const service = serviceTokenPin(payload, qualification);
+  const email = service ? service.email : normalizeEmail(payload?.email);
   const expiresAtMs = payload?.exp * 1000;
-  if (!email || payload?.common_name || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
+  if (!email || (!service && payload?.common_name)
+      || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
   const caregiverId = email === qualification.ownerEmail ? qualification.ownerId
     : email === qualification.controlEmail ? qualification.controlId : null;
   if (!caregiverId) return null;
-  data[QA_ACTOR] = {email, caregiverId, expiresAtMs};
+  data[QA_ACTOR] = service ? {email, caregiverId, expiresAtMs, serviceRole: service.role}
+    : {email, caregiverId, expiresAtMs};
   return data[QA_ACTOR];
 }
 
@@ -48,6 +81,11 @@ export function getRespiteQaActor(data, qualification) {
   if (actor.email === qualification.ownerEmail && actor.caregiverId === qualification.ownerId) return actor;
   if (actor.email === qualification.controlEmail && actor.caregiverId === qualification.controlId) return actor;
   return null;
+}
+
+// The Staff service token is admitted for the Staff checks only, never as a caregiver.
+export function isRespiteQaStaffServiceActor(actor) {
+  return actor?.serviceRole === 'staff';
 }
 
 export function respiteQaPortalPath(path) {
