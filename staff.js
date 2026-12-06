@@ -1,3 +1,6 @@
+var staffProfileViews = typeof window !== 'undefined' && typeof window.createStaffProfileViews === 'function'
+  ? window.createStaffProfileViews(document.getElementById('staffCaregiverProfile'), document.getElementById('staffProfileSummary')) : null;
+
 function escapeHtml(str) {
   if (str == null) return '';
   return String(str)
@@ -715,7 +718,8 @@ async function loadFollowups() {
     
     const openCount = Array.isArray(data.queue) ? data.queue.length : 0;
     const reviewAll = document.getElementById('reviewAllFollowups');
-    if (reviewAll) reviewAll.disabled = !openCount || reviewAll.dataset.busy === 'true';
+    const reviewable = data.queue?.some(fu => fu.status === 'open' && fu.source !== 'portal_owner_support_request');
+    if (reviewAll) reviewAll.disabled = !reviewable || reviewAll.dataset.busy === 'true';
     if (count) count.textContent = openCount ? `(${openCount} open)` : '(nothing open)';
     noteNeedsAttentionActionable(openCount > 0);
     const body = document.getElementById('needsAttentionBody');
@@ -734,7 +738,9 @@ async function loadFollowups() {
       const statusText = fu.status === 'open' ? 'Queued' : 'Reviewed';
       
       let actionHtml = '';
-      if (fu.status === 'open') {
+      if (fu.source === 'portal_owner_support_request') {
+        actionHtml = 'Manage in Caregiver Support Requests';
+      } else if (fu.status === 'open') {
         actionHtml = `<button class="btn btn-sm btn-coral btn-compact-ml" data-action="resolve-followup" data-followup-id="${escapeHtml(fu.id)}">Reviewed</button>`;
       }
       
@@ -833,6 +839,7 @@ function openCaregiverEditor() {
 }
 
 function backToStaffDashboard() {
+  if (typeof staffProfileViews !== 'undefined' && staffProfileViews) staffProfileViews.clearCaregiver();
   caregiverDetailEpoch++;
   caregiverDetailOpen = false;
   document.getElementById('caregiverDetailView')?.classList.add('d-none');
@@ -850,6 +857,7 @@ function backToStaffDashboard() {
 }
 
 async function viewCaregiver(id) {
+  if (typeof staffProfileViews !== 'undefined' && staffProfileViews) staffProfileViews.clearCaregiver();
   const epoch = ++caregiverDetailEpoch;
   openCaregiverDetail();
   const recordPanel = document.getElementById('caregiverRecordPanel');
@@ -1161,6 +1169,7 @@ async function viewCaregiver(id) {
         </form>
       </details>
     `;
+    if (typeof staffProfileViews !== 'undefined' && staffProfileViews) staffProfileViews.selectCaregiver(id);
     const heading = document.getElementById('caregiverDetailHeading');
     heading?.focus();
   } catch (e) {
@@ -2309,6 +2318,7 @@ function noteNeedsAttentionActionable(actionable) {
 // The current person can't be established (#306 review): stop writing anyone's choices.
 // Cancels a pending identity hash; stored choices are kept, never deleted.
 function forgetStaffPanelIdentity() {
+  if (typeof staffProfileViews !== 'undefined' && staffProfileViews) staffProfileViews.beginIdentity();
   staffPanelKeyEpoch++;
   staffPanelStorageKey = null;
   staffPanelSaved = null;
@@ -3424,6 +3434,7 @@ let staffTeam = [];
 let staffTeamError = null;
 
 async function loadStaffTeam() {
+  const profileIdentityToken = typeof staffProfileViews !== 'undefined' && staffProfileViews ? staffProfileViews.beginIdentity() : null;
   const list = document.getElementById('staffTeamList');
   let identityKnown = false;
   try {
@@ -3436,6 +3447,7 @@ async function loadStaffTeam() {
     if (typeof rememberStaffPanelsFor === 'function') void rememberStaffPanelsFor(meData.me);
     if (!teamRes.ok || !teamData.ok) throw new Error(teamData.error || 'Failed to load staff');
     staffMe = meData.me;
+    if (typeof staffProfileViews !== 'undefined' && staffProfileViews) staffProfileViews.setIdentity(profileIdentityToken, staffMe);
     updatePeopleAddActions();
     staffTeam = teamData.team || [];
     staffTeamError = null;
