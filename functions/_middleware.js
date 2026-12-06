@@ -4,7 +4,8 @@ import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
 import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
 import { setVerifiedAccessStaffActor, confirmationActor } from './_lib/agent-confirmation.mjs';
-import { isRespiteQaHost, isRespiteQaRequest, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
+import { isRespiteQaHost, isRespiteQaRequest, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH,
+  respiteQaPortalPath, respiteQaServiceFixturesReady, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
 
 // Root middleware: (1) baseline security headers on every response, and
 // (2) fail-closed auth on the staff/agent console surfaces via real Cloudflare
@@ -254,7 +255,7 @@ export async function onRequest(context) {
     CONSOLE_API_PREFIXES.some((p) => matchesPrefix(path, p)) ||
     CONSOLE_PAGE_SET.has(normalizePagePath(path));
 
-  let qaAccess;
+  let qaAccess, qaServiceStaff;
   if (isRespiteQaRequest(url, env)) {
     const qualification = readRespiteQaQualification(url, env);
     if (!qualification || isDraftPreview
@@ -268,6 +269,15 @@ export async function onRequest(context) {
     if (!actor || (isConsole && actor.email !== qualification.staffEmail)
         || (!['GET', 'HEAD'].includes(request.method) && !path.startsWith('/api/'))) {
       return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+    }
+    if (actor.serviceRole) {
+      const isRead = request.method === 'GET' || request.method === 'HEAD';
+      if ((actor.serviceRole === 'staff' && (respiteQaPortalPath(path) || normalizePagePath(path) === '/portal'))
+          || (actor.serviceRole === 'control' && (isConsole || (!isRead && path !== RESPITE_QA_SESSION_PATH && path !== '/api/portal/logout')))
+          || !await respiteQaServiceFixturesReady(env.LEGACY_DB, qualification)) {
+        return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+      }
+      if (actor.serviceRole === 'staff') qaServiceStaff = actor.email;
     }
   }
 
@@ -288,18 +298,18 @@ export async function onRequest(context) {
     const token = request.headers.get('Cf-Access-Jwt-Assertion');
     const payload = qaAccess ?? await verifyAccessJwt(token, { teamDomain, aud });
     if (!payload) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-    if (isPublisherPayload(payload, env)) {
+    if (!qaServiceStaff && isPublisherPayload(payload, env)) {
       if (respiteTest || !publisherRouteAllowed(request, env)) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
       setVerifiedPublisher(context.data, true);
     } else {
       if (path.startsWith('/api/agent/publisher/')) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-      const actor = normalizeEmail(payload.email);
+      const actor = qaServiceStaff || normalizeEmail(payload.email);
       const expiry = typeof payload.exp === 'number' ? payload.exp * 1000 : undefined;
       if (!respiteTest) {
         const refused = await staffGate(env, payload);
         if (refused) return withSecurityHeaders(refused, url.hostname, path, request.method);
         setVerifiedAccessStaffActor(context.data, actor, expiry);
-      } else if (actor && !payload.common_name) {
+      } else if (actor && (qaServiceStaff || !payload.common_name)) {
         try {
           const member = await getStaffMember(env.LEGACY_DB, actor);
           if (member?.status === 'active' && member.email === actor && ['staff', 'admin'].includes(member.role)) {

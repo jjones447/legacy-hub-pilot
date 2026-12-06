@@ -1,6 +1,8 @@
 import { normalizeEmail } from './staff.js';
+import { respiteTrialFixtureIsActive } from './respite-trial-write.mjs';
 
 const host = 'legacy-respite-qualification.pages.dev';
+const qaDatabase = 'legacy-respite-qualification-db';
 export const RESPITE_QA_ORIGIN = `https://qa.${host}`;
 export const RESPITE_QA_SESSION_PATH = '/api/portal/respite-qa/session';
 const QA_ACTOR = Symbol('verified-respite-qa-actor');
@@ -28,18 +30,47 @@ export function readRespiteQaQualification(url, env) {
   if (!ownerEmail || !controlEmail || ownerEmail === controlEmail || ![ownerEmail, controlEmail].includes(staffEmail)
       || typeof ownerId !== 'string' || typeof controlId !== 'string'
       || !idFormat.test(ownerId) || !idFormat.test(controlId) || ownerId === controlId) return null;
-  return {ownerEmail, controlEmail, staffEmail, ownerId, controlId};
+  const staffToken = env.PORTAL_RESPITE_QA_STAFF_SERVICE_COMMON_NAME;
+  const controlToken = env.PORTAL_RESPITE_QA_CONTROL_SERVICE_COMMON_NAME;
+  const isPin = value => typeof value === 'string' && /^[A-Za-z0-9._-]{1,256}$/.test(value);
+  const servicePins = env.PORTAL_RESPITE_QA_SERVICE_DB === qaDatabase && staffEmail !== controlEmail
+    && isPin(staffToken) && isPin(controlToken) && staffToken !== controlToken
+    ? {staffToken, controlToken} : null;
+  return {ownerEmail, controlEmail, staffEmail, ownerId, controlId, servicePins};
 }
 
 export function setRespiteQaActor(data, payload, qualification) {
-  const email = normalizeEmail(payload?.email);
-  const expiresAtMs = payload?.exp * 1000;
-  if (!email || payload?.common_name || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
-  const caregiverId = email === qualification.ownerEmail ? qualification.ownerId
-    : email === qualification.controlEmail ? qualification.controlId : null;
-  if (!caregiverId) return null;
-  data[QA_ACTOR] = {email, caregiverId, expiresAtMs};
+  if (!payload || !qualification || typeof payload.exp !== 'number') return null;
+  const expiresAtMs = payload.exp * 1000;
+  if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
+  if (Object.hasOwn(payload, 'common_name')) {
+    // Access service application tokens carry the client ID in common_name and an empty sub.
+    const pins = qualification.servicePins;
+    if (!pins || payload.type !== 'app' || payload.sub !== '' || Object.hasOwn(payload, 'email')) return null;
+    if (payload.common_name === pins.staffToken) {
+      data[QA_ACTOR] = {email: qualification.staffEmail, caregiverId: null, expiresAtMs, serviceRole: 'staff'};
+    } else if (payload.common_name === pins.controlToken) {
+      data[QA_ACTOR] = {email: qualification.controlEmail, caregiverId: qualification.controlId, expiresAtMs, serviceRole: 'control'};
+    } else {
+      return null;
+    }
+  } else {
+    const email = normalizeEmail(payload.email);
+    const caregiverId = email === qualification.ownerEmail ? qualification.ownerId
+      : email === qualification.controlEmail ? qualification.controlId : null;
+    if (!caregiverId) return null;
+    data[QA_ACTOR] = {email, caregiverId, expiresAtMs};
+  }
   return data[QA_ACTOR];
+}
+
+export async function respiteQaServiceFixturesReady(db, {ownerId, controlId}) {
+  try {
+    const active = await Promise.all([ownerId, controlId].map(id => respiteTrialFixtureIsActive(db, id, true)));
+    return active.every(Boolean);
+  } catch {
+    return false;
+  }
 }
 
 export function getRespiteQaActor(data, qualification) {

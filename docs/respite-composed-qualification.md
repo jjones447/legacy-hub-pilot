@@ -48,3 +48,17 @@ Access expiry and the short QA lifetime. The dedicated path refuses normal login
 other writes outside the trial endpoints, and any attempt to switch the selected owner. Capture a
 fresh pre-run bookmark, check the ordinary dashboard schema dependencies, and keep the isolated
 native evidence and browser acceptance distinct.
+
+For agent-only qualification, pin the two exact Cloudflare Access client IDs in
+`PORTAL_RESPITE_QA_STAFF_SERVICE_COMMON_NAME` and `PORTAL_RESPITE_QA_CONTROL_SERVICE_COMMON_NAME`
+on the dedicated Preview project. Keep both values in the QA publisher's restricted custody.
+The Worker accepts the signed application assertions only for the configured QA audience and
+issuer, with the documented empty `sub` and no email claim. The Staff pin uses the existing
+active Staff record and Respite eligibility endpoints. The control pin can bootstrap its own
+synthetic caregiver session, read its profile and sign out.
+
+Set `PORTAL_RESPITE_QA_SERVICE_DB=legacy-respite-qualification-db` only on this Preview deployment.
+Read back the deployment's `LEGACY_DB` attachment against the approved D1 UUID before enabling
+the pins. The Worker checks the declared database name and both active, doubly tagged synthetic
+caregiver rows. The D1 runtime binding does not expose its provider UUID. A missing or incomplete
+service allowlist leaves the existing human QA sign-in available.
