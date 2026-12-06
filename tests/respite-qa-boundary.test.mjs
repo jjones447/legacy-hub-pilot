@@ -275,3 +275,35 @@ test('middleware admits a pinned staff service token to dedicated Staff and the 
   const production = await enter('/api/staff/respite', {common_name:STAFF_TOKEN});
   assert.deepEqual([production.status, production.reached], [403, false]);
 });
+
+test('control service token keeps its session to reads, bootstrap and sign-out; Profile save is refused', async t => {
+  const {raw, env, send} = serviceSetup(t);
+  assert.equal(env.PORTAL_PROFILE_ENABLED, '1');
+  const profileRows = () => JSON.stringify(raw.prepare('SELECT * FROM caregiver_profile ORDER BY caregiver_id').all());
+  const open = async claims => {
+    const data = {};
+    setRespiteQaActor(data, {exp:exp(), ...claims}, qualify(env));
+    const start = await send(RESPITE_QA_SESSION_PATH, {data, method:'POST', headers:sameOrigin});
+    assert.equal(start.status, 303);
+    const Cookie = start.headers.get('set-cookie').split(';')[0];
+    const me = await send('/api/portal/me?profile=1', {data, headers:{Cookie}});
+    assert.equal(me.status, 200);
+    const proof = (await me.json()).profile_session;
+    const save = () => onRequestPost({env, data, request:new Request(RESPITE_QA_ORIGIN+'/api/portal/profile', {
+      method:'POST', headers:{...sameOrigin, Cookie, 'X-Profile-Session':proof, 'Content-Type':'application/json'},
+      body:JSON.stringify({revision:0, fields:{contact_requested:'Yes'}})})});
+    return {data, Cookie, save};
+  };
+  const control = await open({common_name:CONTROL_TOKEN, sub:''});
+  const before = profileRows();
+  const refused = await control.save();
+  assert.equal(refused.status, 403);
+  assert.equal((await refused.json()).error, 'forbidden');
+  assert.equal(profileRows(), before);
+  const logout = await send('/api/portal/logout', {data:control.data, method:'POST', headers:{...sameOrigin, Cookie:control.Cookie}});
+  assert.notEqual(logout.status, 403);
+  const human = await open({email:'qa-b@example.invalid'});
+  const saved = await human.save();
+  assert.equal(saved.status, 200, await saved.clone().text());
+  assert.notEqual(profileRows(), before);
+});

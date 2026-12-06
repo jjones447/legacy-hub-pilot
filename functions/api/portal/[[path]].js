@@ -259,6 +259,9 @@ async function respiteQaBoundary(request, env, data, url) {
   const actor = qualification && getRespiteQaActor(data, qualification);
   if (!actor || isRespiteQaStaffServiceActor(actor) || !respiteQaPortalPath(url.pathname)) return json({ok:false,error:'forbidden'},403);
   if (url.pathname === '/api/portal/logout' && request.method === 'POST') return null;
+  // The control service token checks its own session and isolation: reads, bootstrap and sign-out only.
+  if (actor.serviceRole === 'control' && !['GET', 'HEAD'].includes(request.method)
+      && url.pathname !== RESPITE_QA_SESSION_PATH) return json({ok:false,error:'forbidden'},403);
   if (!await respiteTrialFixtureIsActive(env.LEGACY_DB, actor.caregiverId, true)) return json({ok:false,error:'forbidden'},403);
   if (url.pathname !== RESPITE_QA_SESSION_PATH) {
     const session = await verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET);
