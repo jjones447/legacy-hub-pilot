@@ -170,7 +170,7 @@ isolation, stale revision/foreign selector refusals, invalid HMAC and current ar
 revocation. Early denials cannot even read DB or asset bindings. This does not establish
 hosted D1 atomicity or actual browser/login/staff qualification.
 
-Build with locked esbuild0.28.1 (from existing Wrangler lock), no network or credentials:
+Build with the esbuild version pinned in the Wrangler dependency lock, without network or credentials:
 `node tests/runtime/build-profile-hosted.mjs`. It creates a new private0700 scratch and
 six0600 files: `_worker.js`, `_routes.json`, `index.html`, `caregiver-profile.js`,
 `styles.css`, `fixture-start.js`. The routes file intercepts all paths, excluding none.

@@ -173,7 +173,12 @@ test('(f) Programs schedule copy comes from canonical sections without unconfirm
   assert.match(html, /Our weekly virtual support group offers a welcoming space to share experiences/);
   assert.match(html, />View upcoming sessions<\/button>/);
   assert.deepEqual(sections['programs.support_group'].sessions.map(s => s.date),
-    ['2026-11-04', '2026-11-11', '2026-11-18', '2026-12-02', '2026-12-09', '2026-12-16', '2026-12-30']);
+    ['2026-11-04', '2026-11-11', '2026-11-18', '2026-12-02', '2026-12-09', '2026-12-16',
+      '2027-01-06', '2027-01-13', '2027-01-20', '2027-01-27', '2027-02-03', '2027-02-10', '2027-02-17', '2027-02-24']);
+  assert.deepEqual(
+    Array.from(html.matchAll(/data-session="([^"]+)" data-session-date="([^"]+)"/g), ([, label, date]) => ({ date, label })),
+    sections['programs.support_group'].sessions,
+  );
   assert.doesNotMatch(html, /reminders.*come to you/);
   assert.match(html, /id="supportGroupInterestForm"/);
 });

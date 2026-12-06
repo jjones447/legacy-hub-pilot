@@ -1,5 +1,5 @@
 // Builds ONLY a private local artifact. No network, credentials, deploy or migration.
-import { build } from 'esbuild';
+import { build, version } from 'esbuild';
 import { readFileSync, writeFileSync, mkdirSync, mkdtempSync, readdirSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,8 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const publicDependencies = new Set(['portal-support-contract.mjs', 'content/resource-links.json', 'content/resources.json']);
 export async function buildHostedProfile(kind = 'owner') {
   assert.ok(['owner', 'fault'].includes(kind));
-  assert.equal(JSON.parse(readFileSync(join(root, 'node_modules/esbuild/package.json'))).version, '0.28.1');
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  assert.equal(version, lock.packages['node_modules/esbuild'].version);
   const scratch = mkdtempSync('/tmp/profile-hosted-build-'); chmodSync(scratch, 0o700);
   const assets = join(scratch, 'assets'); mkdirSync(assets, { mode: 0o700 });
   const bundled = await build({ absWorkingDir: root, entryPoints: [kind === 'fault' ? 'tests/runtime/profile-hosted-fault-worker.mjs' : 'tests/runtime/profile-hosted-worker.mjs'],

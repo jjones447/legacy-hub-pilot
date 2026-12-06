@@ -251,7 +251,6 @@ test('rapid uncanceled/canceled activations retain the final user state, and rev
   } finally { p.close(); }
 });
 
-
 test('identity completion can lag multiple task turns without losing an early choice', async () => {
   const p = await page();
   try {
@@ -296,7 +295,6 @@ test('bulk Reviewed prevents double submission while a request is pending', asyn
   finish({ok:true,json:async()=>({ok:true})});await first;
   assert.match(w.document.getElementById('followupReviewStatus').textContent,/1 items marked reviewed/);dom.window.close();
 });
-
 test('dedicated Support follow-ups stay visible and are excluded from individual and bulk review', async () => {
   const dedicated = {id:1, caregiver_id:'one', kind:'support_request', status:'open', source:'portal_owner_support_request'};
   const queue = [dedicated];

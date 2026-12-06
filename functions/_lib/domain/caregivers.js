@@ -105,6 +105,9 @@ export async function validate(db, { id, operation, payload = {}, staffConsole =
   }
 
   if ('is_caregiver' in payload) {
+    if (!Object.hasOwn(existing, 'is_caregiver')) {
+      return { ok: false, status: 409, error: 'Caregiver type is unavailable.' };
+    }
     // People search: 'yes', 'no', or null for not yet identified (requester, Nov 12).
     if (payload.is_caregiver === '' || payload.is_caregiver === undefined) normalizedPayload.is_caregiver = null;
     else if (!['yes', 'no', null].includes(payload.is_caregiver)) {

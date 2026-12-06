@@ -204,19 +204,19 @@ function deactivated() {
   );
 }
 
-// Record the verified person (schema/0011) and refuse a deactivated one even while Access still
-// admits them. A missing table or database error must not lock staff out: Access has already
-// decided, so log and continue.
+// Access identifies the person. The current staff record authorizes console access.
 export async function staffGate(env, payload, now = Date.now()) {
-  const email = payload && typeof payload.email === 'string' ? payload.email : '';
-  if (!env.LEGACY_DB || !email) return null; // service tokens carry no email
+  const email = normalizeEmail(payload?.email);
+  if (!email || payload.common_name || !env.LEGACY_DB) return forbidden();
   try {
     const member = await recordStaffSignIn(env.LEGACY_DB, email, now);
-    if (member && member.status === 'deactivated') return deactivated();
-  } catch (e) {
-    console.error('staffGate: staff record unavailable', e && e.message);
+    if (member?.email !== email) return forbidden();
+    if (member.status === 'deactivated') return deactivated();
+    if (member.status === 'active') return null;
+  } catch {
+    console.error('Staff status unavailable');
   }
-  return null;
+  return forbidden();
 }
 
 export async function onRequest(context) {
@@ -273,19 +273,27 @@ export async function onRequest(context) {
     if (isPublisherPayload(payload, env)) {
       if (!publisherRouteAllowed(request, env)) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
       setVerifiedPublisher(context.data, true);
-    } else if (path.startsWith('/api/agent/publisher/')) {
-      return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-    }
-    const refused = respiteTest ? null : await staffGate(env, payload);
-    if (refused) return withSecurityHeaders(refused, url.hostname, path, request.method);
-    if (typeof payload.email === 'string' && !payload.common_name) {
-      try {
-        const member = await getStaffMember(env.LEGACY_DB, payload.email);
-        if (member?.status === 'active' && member.email === normalizeEmail(payload.email)) {
-          setVerifiedAccessStaffActor(context.data, normalizeEmail(payload.email),
-            typeof payload.exp === 'number' ? payload.exp * 1000 : undefined);
+    } else {
+      if (path.startsWith('/api/agent/publisher/')) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+      const email = normalizeEmail(payload.email);
+      if (respiteTest) {
+        // Trial admission requires an existing active Staff record without a sign-in write.
+        if (!email || payload.common_name || !env.LEGACY_DB) {
+          return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
         }
-      } catch { /* Unknown staff cannot confirm; other existing console behavior remains. */ }
+        try {
+          const member = await getStaffMember(env.LEGACY_DB, email);
+          if (member?.status !== 'active' || member.email !== email) {
+            return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+          }
+        } catch {
+          return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+        }
+      } else {
+        const refused = await staffGate(env, payload);
+        if (refused) return withSecurityHeaders(refused, url.hostname, path, request.method);
+      }
+      setVerifiedAccessStaffActor(context.data, email, payload.exp * 1000);
     }
     if ((isDraftPreview || respiteTest) && !confirmationActor(context.data)) {
       return withSecurityHeaders(forbidden(), url.hostname, path, request.method);

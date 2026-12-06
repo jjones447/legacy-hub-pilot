@@ -6,6 +6,10 @@ on:
       - main
       - pc2-codex-ct-13/support-composed
 
+  push:
+    branches:
+      - main
+
 permissions:
   contents: read
 

@@ -1,0 +1,13 @@
+{
+  "scope": "Caregiver Tools customer review",
+  "approval": "https://github.com/jjones447/legacy-caregiver-hub/issues/54#issuecomment-7283843690",
+  "template": "caregiver-tools-review.html.j2",
+  "page": "caregiver-tools.html",
+  "course": {
+    "file_id": "F0CNWP10K40",
+    "input_path": "/workspace/attachments/F0CNWP10K40.pdf",
+    "asset_path": "media/downloads/balanced-caregiver-wellness-course.pdf",
+    "size": 24674226,
+    "sha256": "543c0e424cccbe6b01dc39a4dce80b1f80597ae0a287419af1dfe8fc529082e3"
+  }
+}

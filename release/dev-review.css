@@ -1,0 +1,8 @@
+.dev-review-banner {
+  margin: 0;
+  padding: .5rem 1rem;
+  background: #51304e;
+  color: white;
+  text-align: center;
+  font: 600 1rem/1.4 system-ui, sans-serif;
+}

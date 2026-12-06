@@ -338,3 +338,25 @@ test("staff role cannot expose staff creation or escalate; duplicate admin submi
     a.close();
   }
 });
+
+test("People shows type controls only when the database supports them", async () => {
+  const p = await page();
+  try {
+    p.f.raw.exec("INSERT INTO caregiver(id,first_name) VALUES ('p1','Pat')");
+    const doc = p.w.document;
+    const filter = doc.getElementById("caregiverSearchType");
+    for (const hasMarker of [false, true]) {
+      if (hasMarker) {
+        const migration = new URL("../../schema/candidates/0021_caregiver_identity.sql", import.meta.url);
+        p.f.raw.exec(readFileSync(migration, "utf8"));
+      }
+      await p.w.searchCaregivers();
+      await p.w.viewCaregiver("p1");
+      assert.equal(filter.hidden, !hasMarker);
+      assert.equal(filter.disabled, !hasMarker);
+      assert.equal(doc.getElementById("caregiverTypeHeading").hidden, !hasMarker);
+      assert.equal(Boolean(doc.querySelector('td[data-label="Caregiver?"]')), hasMarker);
+      assert.equal(Boolean(doc.getElementById("editIsCaregiver")), hasMarker);
+    }
+  } finally { p.close(); }
+});

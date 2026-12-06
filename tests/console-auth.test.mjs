@@ -88,31 +88,35 @@ test('garbage / missing token is rejected', async () => {
   assert.equal(await verifyAccessJwt(null, opts()), null);
 });
 
-for (const scenario of ['active-human', 'service', 'dev', 'missing-staff', 'staff-error', 'deactivated', 'mismatched-staff']) {
+for (const scenario of ['active-human', 'service', 'dev', 'missing-staff', 'staff-error', 'deactivated', 'mismatched-staff', 'telemetry-error']) {
   test(`middleware ${scenario} establishes human proof only from verified active staff`, async () => {
     const previousFetch = globalThis.fetch;
     const previousError = console.error;
     globalThis.fetch = fetchImpl; console.error = () => {};
     try {
       const member = { email: scenario === 'mismatched-staff' ? 'other@example.invalid' : 'jane@legacy.org', display_name: 'Synthetic', role: 'staff',
-        status: scenario === 'deactivated' ? 'deactivated' : 'active', last_seen_at: new Date().toISOString() };
+        status: scenario === 'deactivated' ? 'deactivated' : 'active', last_seen_at: scenario === 'telemetry-error' ? null : new Date().toISOString() };
       const db = { prepare() { return { bind() { return { async first() {
         if (scenario === 'staff-error') throw new Error('synthetic unavailable staff');
         return scenario === 'missing-staff' ? null : member;
-      }, async run() { return { success: true }; } }; } }; } };
+      }, async run() { if (scenario === 'telemetry-error') throw Error('synthetic telemetry failure'); return { success: true }; } }; } }; } };
       const token = await makeJwt(scenario === 'service' ? { email: null, common_name: 'synthetic-service' } : {});
+      let reads = 0;
       const context = {
-        request: new Request('https://synthetic.invalid/api/agent/draft', { headers: {
+        request: new Request('https://synthetic.invalid/api/staff/caregivers', { headers: {
           'Cf-Access-Jwt-Assertion': token, 'x-dev-actor': 'forged@example.invalid',
         } }),
         env: { CF_ACCESS_TEAM_DOMAIN: TEAM, CF_ACCESS_AUD: AUD, LEGACY_DB: db,
           ...(scenario === 'dev' ? { ALLOW_DEV_CONSOLE: '1' } : {}) },
         data: { agentStaffActor: 'forged@example.invalid' },
-        next: async () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } }),
+        next: async () => { reads++; return new Response('{}'); },
       };
       const response = await onRequest(context);
-      assert.equal(response.status, scenario === 'deactivated' ? 403 : 200);
-      assert.equal(confirmationActor(context.data), scenario === 'active-human' ? 'jane@legacy.org' : null);
+      const active = ['active-human', 'telemetry-error'].includes(scenario);
+      const allowed = active || scenario === 'dev';
+      assert.equal(response.status, allowed ? 200 : 403);
+      assert.equal(reads, allowed ? 1 : 0);
+      assert.equal(confirmationActor(context.data), active ? 'jane@legacy.org' : null);
     } finally { globalThis.fetch = previousFetch; console.error = previousError; }
   });
 }
