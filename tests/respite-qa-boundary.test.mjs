@@ -3,7 +3,7 @@ import test from 'node:test';
 import { onRequest } from '../functions/_middleware.js';
 import { onRequestGet, onRequestPost } from '../functions/api/portal/[[path]].js';
 import { onRequestGet as staffGet, onRequestPost as staffPost } from '../functions/api/staff/[[path]].js';
-import { setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
+import { confirmationActor, setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
 import { readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH,
   setRespiteQaActor } from '../functions/_lib/respite-qa-qualification.mjs';
 import { insertFixturePending, respiteFixture } from './helpers/respite-fixture.mjs';
@@ -144,4 +144,121 @@ test('dedicated middleware fails closed even when Access credentials or opt-in a
     throw new Error('dedicated surface was reached without opt-in');
   }});
   assert.equal(disabled.status,403);
+});
+
+// #412: nonprod QA-only pinned Access service tokens for TEST-Staff and TEST-Caregiver-Control.
+const STAFF_TOKEN = 'qa-staff-synthetic.access';
+const CONTROL_TOKEN = 'qa-control-synthetic.access';
+const SERVICE_TEAM = 'synthetic-qa-service.cloudflareaccess.com';
+let serviceKeys;
+function b64url(bytes) {
+  let bin = '';
+  for (const x of new Uint8Array(bytes)) bin += String.fromCharCode(x);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function serviceJwt(claims) {
+  serviceKeys ||= await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5', modulusLength:2048,
+    publicExponent:new Uint8Array([1,0,1]), hash:'SHA-256'}, true, ['sign','verify']);
+  const enc = new TextEncoder();
+  const h = b64url(enc.encode(JSON.stringify({alg:'RS256', kid:'qa-service-k1', typ:'JWT'})));
+  const p = b64url(enc.encode(JSON.stringify({aud:'synthetic-qa-app', iss:`https://${SERVICE_TEAM}`,
+    exp:Math.floor(Date.now()/1000)+90, sub:'', ...claims})));
+  const s = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', serviceKeys.privateKey, enc.encode(`${h}.${p}`));
+  return `${h}.${p}.${b64url(s)}`;
+}
+function serviceSetup(t) {
+  const base = setup(t);
+  Object.assign(base.env, {CF_ACCESS_TEAM_DOMAIN:SERVICE_TEAM, PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED:'1',
+    PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_COMMON_NAME:STAFF_TOKEN,
+    PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_COMMON_NAME:CONTROL_TOKEN});
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    assert.match(String(url), new RegExp(`^https://${SERVICE_TEAM}/cdn-cgi/access/certs`));
+    const jwk = await crypto.subtle.exportKey('jwk', serviceKeys.publicKey);
+    return {ok:true, json:async () => ({keys:[{...jwk, kid:'qa-service-k1'}]})};
+  };
+  t.after(() => { globalThis.fetch = realFetch; });
+  const enter = async (path, claims, {origin=RESPITE_QA_ORIGIN, method='GET'} = {}) => {
+    const data = {};
+    let reached = false;
+    const request = new Request(origin+path, {method, headers:{'Cf-Access-Jwt-Assertion':await serviceJwt(claims)}});
+    const res = await onRequest({request, env:base.env, data, next:async () => { reached = true; return new Response('ok'); }});
+    return {status:res.status, reached, data};
+  };
+  return {...base, enter};
+}
+const qualify = env => readRespiteQaQualification(new URL(RESPITE_QA_ORIGIN), env);
+const exp = () => Math.floor(Date.now()/1000)+90;
+
+test('pinned QA service tokens map only to TEST-Staff and TEST-Caregiver-Control', async t => {
+  const {env} = serviceSetup(t);
+  const map = claims => setRespiteQaActor({}, {exp:exp(), sub:'', ...claims}, qualify(env));
+  assert.deepEqual({...map({common_name:STAFF_TOKEN}), expiresAtMs:0},
+    {email:'qa-a@example.invalid', caregiverId:'owner', expiresAtMs:0});
+  assert.deepEqual({...map({common_name:CONTROL_TOKEN}), expiresAtMs:0},
+    {email:'qa-b@example.invalid', caregiverId:'foreign', expiresAtMs:0});
+  for (const claims of [{common_name:'unpinned.access'}, {common_name:STAFF_TOKEN.toUpperCase()},
+    {common_name:STAFF_TOKEN, sub:'other'}, {common_name:STAFF_TOKEN, sub:7},
+    {common_name:STAFF_TOKEN, email:'qa-a@example.invalid'}, {common_name:CONTROL_TOKEN, exp:1},
+    {common_name:STAFF_TOKEN, exp:undefined}]) assert.equal(map(claims), null, JSON.stringify(claims));
+  env.PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_SUB = 'staff-sub-1';
+  assert.equal(map({common_name:STAFF_TOKEN}), null);
+  assert.equal(map({common_name:STAFF_TOKEN, sub:'staff-sub-1'}).caregiverId, 'owner');
+  assert.equal(map({common_name:CONTROL_TOKEN, sub:'staff-sub-1'}), null);
+});
+
+test('service-token mapping is inert unless explicitly enabled and refuses incomplete pins', async t => {
+  const {env} = serviceSetup(t);
+  const payload = {common_name:STAFF_TOKEN, sub:'', exp:exp()};
+  delete env.PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED;
+  assert.equal(qualify(env).serviceTokens, null);
+  assert.equal(setRespiteQaActor({}, payload, qualify(env)), null);
+  assert.equal(setRespiteQaActor({}, {email:'qa-a@example.invalid', exp:exp()}, qualify(env)).caregiverId, 'owner');
+  for (const change of [
+    {PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED:'0'}, {PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED:'true'},
+    {PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_COMMON_NAME:undefined},
+    {PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_COMMON_NAME:''},
+    {PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_COMMON_NAME:STAFF_TOKEN},
+    {PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_COMMON_NAME:'bad name'},
+    {PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_SUB:'bad sub'},
+    {LEGACY_PUBLISHER_CLIENT_ID:CONTROL_TOKEN},
+    {PORTAL_RESPITE_TEST_STAFF_EMAIL:'qa-b@example.invalid'},
+    {ENVIRONMENT:'production'},
+  ]) {
+    const next = {...env, PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED:'1', ...change};
+    for (const [key, value] of Object.entries(change)) if (value === undefined) delete next[key];
+    assert.equal(qualify(next), null, JSON.stringify(change));
+  }
+});
+
+test('middleware admits a pinned staff service token to dedicated Staff and the control token only as caregiver', async t => {
+  const {raw, env, enter, send} = serviceSetup(t);
+  raw.prepare('INSERT INTO staff_member(email) VALUES(?)').run(env.PORTAL_RESPITE_TEST_STAFF_EMAIL);
+  const staff = await enter('/api/staff/respite', {common_name:STAFF_TOKEN});
+  assert.deepEqual([staff.status, staff.reached], [200, true]);
+  assert.equal(confirmationActor(staff.data), 'qa-a@example.invalid');
+  const control = await enter('/api/staff/respite', {common_name:CONTROL_TOKEN});
+  assert.deepEqual([control.status, control.reached], [403, false]);
+  const session = await enter(RESPITE_QA_SESSION_PATH, {common_name:CONTROL_TOKEN});
+  assert.deepEqual([session.status, session.reached], [200, true]);
+  const start = await send(RESPITE_QA_SESSION_PATH, {data:session.data, method:'POST', headers:sameOrigin});
+  assert.equal(start.status, 303);
+  const Cookie = start.headers.get('set-cookie').split(';')[0];
+  const me = await send('/api/portal/me?profile=1', {data:session.data, headers:{Cookie}});
+  assert.equal((await me.json()).profile.id, 'foreign');
+  for (const claims of [{common_name:'unpinned.access'}, {common_name:STAFF_TOKEN, sub:'x'}]) {
+    const refused = await enter('/api/staff/respite', claims);
+    assert.deepEqual([refused.status, refused.reached], [403, false], JSON.stringify(claims));
+  }
+  raw.exec(`UPDATE staff_member SET status='deactivated'`);
+  const inactive = await enter('/api/staff/respite', {common_name:STAFF_TOKEN});
+  assert.deepEqual([inactive.status, inactive.reached], [403, false]);
+  delete env.PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED;
+  raw.exec(`UPDATE staff_member SET status='active'`);
+  const disabled = await enter('/api/staff/respite', {common_name:STAFF_TOKEN});
+  assert.deepEqual([disabled.status, disabled.reached], [403, false]);
+  env.PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED = '1';
+  env.ENVIRONMENT = 'production';
+  const production = await enter('/api/staff/respite', {common_name:STAFF_TOKEN});
+  assert.deepEqual([production.status, production.reached], [403, false]);
 });

@@ -41,6 +41,17 @@ synthetic caregiver mappings with `PORTAL_RESPITE_QA_OWNER_ACCESS_EMAIL`,
 `PORTAL_RESPITE_QA_CONTROL_CAREGIVER_ID`. The Staff identity must match the configured Staff pin and
 already have an active Staff row in the isolated database.
 
+For agent-run (0-click) qualification only, this dedicated Preview may instead admit two Cloudflare
+Access service tokens (#412). Set `PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED=1` together with
+`PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_COMMON_NAME` and `PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_COMMON_NAME`.
+Optionally also set `PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_SUB` and `PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_SUB`,
+which otherwise require an empty `sub`. The staff token acts as the Staff pin (TEST-Staff), and the
+control token acts as the control caregiver (TEST-Caregiver-Control). The two pins must differ from
+each other and from the publisher client ID, and the Staff pin must differ from the control identity.
+Any other service token is refused. When the switch is unset, the mapping is inert. If the switch is
+set but the pins are incomplete, malformed or ambiguous, the whole dedicated qualification closes. It
+never applies outside `ENVIRONMENT=preview` on the exact QA origin. Assertion verification is unchanged.
+
 After normal Access authentication, open `/api/portal/respite-qa/session` and use the same-origin
 form to open the portal. The session uses the normal signed caregiver cookie, bound to that
 Access identity's active, doubly marked synthetic fixture. The deadline is capped by the verified

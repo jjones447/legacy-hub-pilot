@@ -28,13 +28,44 @@ export function readRespiteQaQualification(url, env) {
   if (!ownerEmail || !controlEmail || ownerEmail === controlEmail || ![ownerEmail, controlEmail].includes(staffEmail)
       || typeof ownerId !== 'string' || typeof controlId !== 'string'
       || !idFormat.test(ownerId) || !idFormat.test(controlId) || ownerId === controlId) return null;
-  return {ownerEmail, controlEmail, staffEmail, ownerId, controlId};
+  const serviceTokens = readRespiteQaServiceTokens(env, staffEmail, controlEmail);
+  if (serviceTokens === undefined) return null;
+  return {ownerEmail, controlEmail, staffEmail, ownerId, controlId, serviceTokens};
+}
+
+// Nonprod QA only (#412): two exact pinned Access service tokens stand in for TEST-Staff and
+// TEST-Caregiver-Control. Off unless explicitly enabled; an enabled but incomplete or ambiguous
+// pin set closes the whole qualification (undefined) rather than falling back.
+function readRespiteQaServiceTokens(env, staffEmail, controlEmail) {
+  if (env.PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED === undefined) return null;
+  if (env.PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED !== '1' || staffEmail === controlEmail) return undefined;
+  const nameFormat = /^[a-zA-Z0-9._-]{1,256}$/;
+  const pin = role => {
+    const commonName = env[`PORTAL_RESPITE_QA_${role}_SERVICE_TOKEN_COMMON_NAME`];
+    const sub = env[`PORTAL_RESPITE_QA_${role}_SERVICE_TOKEN_SUB`] ?? '';
+    return typeof commonName === 'string' && nameFormat.test(commonName)
+      && typeof sub === 'string' && (sub === '' || nameFormat.test(sub)) ? {commonName, sub} : null;
+  };
+  const staff = pin('STAFF');
+  const control = pin('CONTROL');
+  if (!staff || !control || staff.commonName === control.commonName
+      || [staff.commonName, control.commonName].includes(env.LEGACY_PUBLISHER_CLIENT_ID)) return undefined;
+  return [{...staff, email: staffEmail}, {...control, email: controlEmail}];
+}
+
+function serviceTokenEmail(payload, qualification) {
+  if (payload?.email || typeof payload?.common_name !== 'string') return null;
+  const sub = payload.sub ?? '';
+  const pinned = qualification.serviceTokens?.find(token => token.commonName === payload.common_name);
+  return pinned && typeof sub === 'string' && sub === pinned.sub ? pinned.email : null;
 }
 
 export function setRespiteQaActor(data, payload, qualification) {
-  const email = normalizeEmail(payload?.email);
+  const serviceEmail = serviceTokenEmail(payload, qualification);
+  const email = serviceEmail ?? normalizeEmail(payload?.email);
   const expiresAtMs = payload?.exp * 1000;
-  if (!email || payload?.common_name || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
+  if (!email || (!serviceEmail && payload?.common_name)
+      || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
   const caregiverId = email === qualification.ownerEmail ? qualification.ownerId
     : email === qualification.controlEmail ? qualification.controlId : null;
   if (!caregiverId) return null;
