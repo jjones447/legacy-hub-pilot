@@ -45,8 +45,8 @@ For agent-run (0-click) qualification only, this dedicated Preview may instead a
 Access service tokens (#412). Set `PORTAL_RESPITE_QA_SERVICE_TOKENS_ENABLED=1` together with
 `PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_COMMON_NAME` and `PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_COMMON_NAME`.
 Optionally also set `PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_SUB` and `PORTAL_RESPITE_QA_CONTROL_SERVICE_TOKEN_SUB`,
-which otherwise require an empty `sub`. The staff token acts as the Staff pin (TEST-Staff), and the
-control token acts as the control caregiver (TEST-Caregiver-Control). The two pins must differ from
+which otherwise require an empty `sub`. A service-token assertion must carry a string `sub` exactly equal to its pin and no `email` claim at all. The staff token acts as the Staff pin (TEST-Staff), and the
+control token acts as the control caregiver (TEST-Caregiver-Control). The Staff token is refused on every `/api/portal/` route, including the QA session, so it never opens a caregiver session. The two pins must differ from
 each other and from the publisher client ID, and the Staff pin must differ from the control identity.
 Any other service token is refused. When the switch is unset, the mapping is inert. If the switch is
 set but the pins are incomplete, malformed or ambiguous, the whole dedicated qualification closes. It

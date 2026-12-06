@@ -192,17 +192,21 @@ const exp = () => Math.floor(Date.now()/1000)+90;
 
 test('pinned QA service tokens map only to TEST-Staff and TEST-Caregiver-Control', async t => {
   const {env} = serviceSetup(t);
-  const map = claims => setRespiteQaActor({}, {exp:exp(), sub:'', ...claims}, qualify(env));
-  assert.deepEqual({...map({common_name:STAFF_TOKEN}), expiresAtMs:0},
-    {email:'qa-a@example.invalid', caregiverId:'owner', expiresAtMs:0});
-  assert.deepEqual({...map({common_name:CONTROL_TOKEN}), expiresAtMs:0},
-    {email:'qa-b@example.invalid', caregiverId:'foreign', expiresAtMs:0});
-  for (const claims of [{common_name:'unpinned.access'}, {common_name:STAFF_TOKEN.toUpperCase()},
+  const map = claims => setRespiteQaActor({}, {exp:exp(), ...claims}, qualify(env));
+  assert.deepEqual({...map({common_name:STAFF_TOKEN, sub:''}), expiresAtMs:0},
+    {email:'qa-a@example.invalid', caregiverId:'owner', expiresAtMs:0, serviceRole:'staff'});
+  assert.deepEqual({...map({common_name:CONTROL_TOKEN, sub:''}), expiresAtMs:0},
+    {email:'qa-b@example.invalid', caregiverId:'foreign', expiresAtMs:0, serviceRole:'control'});
+  assert.deepEqual(Object.keys(map({email:'qa-a@example.invalid'})).sort(), ['caregiverId', 'email', 'expiresAtMs']);
+  for (const claims of [{common_name:'unpinned.access', sub:''}, {common_name:STAFF_TOKEN.toUpperCase(), sub:''},
     {common_name:STAFF_TOKEN, sub:'other'}, {common_name:STAFF_TOKEN, sub:7},
-    {common_name:STAFF_TOKEN, email:'qa-a@example.invalid'}, {common_name:CONTROL_TOKEN, exp:1},
-    {common_name:STAFF_TOKEN, exp:undefined}]) assert.equal(map(claims), null, JSON.stringify(claims));
+    {common_name:STAFF_TOKEN}, {common_name:STAFF_TOKEN, sub:null}, {common_name:CONTROL_TOKEN, sub:undefined},
+    {common_name:STAFF_TOKEN, sub:'', email:'qa-a@example.invalid'}, {common_name:STAFF_TOKEN, sub:'', email:''},
+    {common_name:CONTROL_TOKEN, sub:'', email:null}, {common_name:STAFF_TOKEN, sub:'', email:undefined},
+    {common_name:CONTROL_TOKEN, sub:'', exp:1}, {common_name:STAFF_TOKEN, sub:'', exp:undefined}])
+    assert.equal(map(claims), null, JSON.stringify(claims) + ('email' in claims ? ' +email' : ''));
   env.PORTAL_RESPITE_QA_STAFF_SERVICE_TOKEN_SUB = 'staff-sub-1';
-  assert.equal(map({common_name:STAFF_TOKEN}), null);
+  assert.equal(map({common_name:STAFF_TOKEN, sub:''}), null);
   assert.equal(map({common_name:STAFF_TOKEN, sub:'staff-sub-1'}).caregiverId, 'owner');
   assert.equal(map({common_name:CONTROL_TOKEN, sub:'staff-sub-1'}), null);
 });
@@ -246,7 +250,16 @@ test('middleware admits a pinned staff service token to dedicated Staff and the 
   const Cookie = start.headers.get('set-cookie').split(';')[0];
   const me = await send('/api/portal/me?profile=1', {data:session.data, headers:{Cookie}});
   assert.equal((await me.json()).profile.id, 'foreign');
-  for (const claims of [{common_name:'unpinned.access'}, {common_name:STAFF_TOKEN, sub:'x'}]) {
+  for (const path of [RESPITE_QA_SESSION_PATH, '/api/portal/me', '/api/portal/respite']) {
+    const caregiver = await enter(path, {common_name:STAFF_TOKEN});
+    assert.deepEqual([caregiver.status, caregiver.reached], [403, false], path);
+  }
+  const staffActor = {};
+  setRespiteQaActor(staffActor, {common_name:STAFF_TOKEN, sub:'', exp:exp()}, qualify(env));
+  assert.equal((await send(RESPITE_QA_SESSION_PATH, {data:staffActor})).status, 403);
+  assert.equal((await send(RESPITE_QA_SESSION_PATH, {data:staffActor, method:'POST', headers:sameOrigin})).status, 403);
+  for (const claims of [{common_name:'unpinned.access'}, {common_name:STAFF_TOKEN, sub:'x'},
+    {common_name:STAFF_TOKEN, sub:undefined}, {common_name:STAFF_TOKEN, sub:null}, {common_name:STAFF_TOKEN, email:''}]) {
     const refused = await enter('/api/staff/respite', claims);
     assert.deepEqual([refused.status, refused.reached], [403, false], JSON.stringify(claims));
   }

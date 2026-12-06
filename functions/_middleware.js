@@ -4,7 +4,7 @@ import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
 import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
 import { setVerifiedAccessStaffActor, confirmationActor } from './_lib/agent-confirmation.mjs';
-import { isRespiteQaHost, isRespiteQaRequest, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
+import { isRespiteQaHost, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
 
 // Root middleware: (1) baseline security headers on every response, and
 // (2) fail-closed auth on the staff/agent console surfaces via real Cloudflare
@@ -267,6 +267,7 @@ export async function onRequest(context) {
     });
     qaActor = setRespiteQaActor(context.data, qaAccess, qualification);
     if (!qaActor || (isConsole && qaActor.email !== qualification.staffEmail)
+        || (isRespiteQaStaffServiceActor(qaActor) && path.startsWith('/api/portal/'))
         || (!['GET', 'HEAD'].includes(request.method) && !path.startsWith('/api/'))) {
       return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     }

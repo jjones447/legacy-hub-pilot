@@ -1,5 +1,5 @@
 import {isRespitePath, respiteRequest} from '../../_lib/respite-http.mjs';
-import { getRespiteQaActor, isRespiteQaRequest, readRespiteQaQualification, RESPITE_QA_SESSION_PATH,
+import { getRespiteQaActor, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_SESSION_PATH,
   respiteQaPortalPath } from '../../_lib/respite-qa-qualification.mjs';
 import { respiteTrialFixtureIsActive } from '../../_lib/respite-trial-write.mjs';
 import {portalSessionValue, supportSessionProof, matchesSupportSession} from '../../_lib/support-session-proof.mjs';
@@ -257,7 +257,7 @@ async function verifiedPortalSession(cookieHeader, secret) {
 async function respiteQaBoundary(request, env, data, url) {
   const qualification = readRespiteQaQualification(url, env);
   const actor = qualification && getRespiteQaActor(data, qualification);
-  if (!actor || !respiteQaPortalPath(url.pathname)) return json({ok:false,error:'forbidden'},403);
+  if (!actor || isRespiteQaStaffServiceActor(actor) || !respiteQaPortalPath(url.pathname)) return json({ok:false,error:'forbidden'},403);
   if (url.pathname === '/api/portal/logout' && request.method === 'POST') return null;
   if (!await respiteTrialFixtureIsActive(env.LEGACY_DB, actor.caregiverId, true)) return json({ok:false,error:'forbidden'},403);
   if (url.pathname !== RESPITE_QA_SESSION_PATH) {

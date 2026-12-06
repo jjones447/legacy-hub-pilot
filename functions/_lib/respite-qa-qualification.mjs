@@ -50,26 +50,28 @@ function readRespiteQaServiceTokens(env, staffEmail, controlEmail) {
   const control = pin('CONTROL');
   if (!staff || !control || staff.commonName === control.commonName
       || [staff.commonName, control.commonName].includes(env.LEGACY_PUBLISHER_CLIENT_ID)) return undefined;
-  return [{...staff, email: staffEmail}, {...control, email: controlEmail}];
+  return [{...staff, email: staffEmail, role: 'staff'}, {...control, email: controlEmail, role: 'control'}];
 }
 
-function serviceTokenEmail(payload, qualification) {
-  if (payload?.email || typeof payload?.common_name !== 'string') return null;
-  const sub = payload.sub ?? '';
+// Cloudflare's service-token assertion carries a string `sub` (empty unless pinned) and no email claim.
+function serviceTokenPin(payload, qualification) {
+  if (!payload || typeof payload !== 'object' || 'email' in payload
+      || typeof payload.common_name !== 'string' || typeof payload.sub !== 'string') return null;
   const pinned = qualification.serviceTokens?.find(token => token.commonName === payload.common_name);
-  return pinned && typeof sub === 'string' && sub === pinned.sub ? pinned.email : null;
+  return pinned && payload.sub === pinned.sub ? pinned : null;
 }
 
 export function setRespiteQaActor(data, payload, qualification) {
-  const serviceEmail = serviceTokenEmail(payload, qualification);
-  const email = serviceEmail ?? normalizeEmail(payload?.email);
+  const service = serviceTokenPin(payload, qualification);
+  const email = service ? service.email : normalizeEmail(payload?.email);
   const expiresAtMs = payload?.exp * 1000;
-  if (!email || (!serviceEmail && payload?.common_name)
+  if (!email || (!service && payload?.common_name)
       || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
   const caregiverId = email === qualification.ownerEmail ? qualification.ownerId
     : email === qualification.controlEmail ? qualification.controlId : null;
   if (!caregiverId) return null;
-  data[QA_ACTOR] = {email, caregiverId, expiresAtMs};
+  data[QA_ACTOR] = service ? {email, caregiverId, expiresAtMs, serviceRole: service.role}
+    : {email, caregiverId, expiresAtMs};
   return data[QA_ACTOR];
 }
 
@@ -79,6 +81,11 @@ export function getRespiteQaActor(data, qualification) {
   if (actor.email === qualification.ownerEmail && actor.caregiverId === qualification.ownerId) return actor;
   if (actor.email === qualification.controlEmail && actor.caregiverId === qualification.controlId) return actor;
   return null;
+}
+
+// The Staff service token is admitted for the Staff checks only, never as a caregiver.
+export function isRespiteQaStaffServiceActor(actor) {
+  return actor?.serviceRole === 'staff';
 }
 
 export function respiteQaPortalPath(path) {
