@@ -349,6 +349,17 @@ function followupResolveRequest(status, id = '1001') {
 }
 
 for (const status of ['done', 'dismissed']) {
+  test(`followup resolve preserves dedicated Support rows and audits (${status})`, async () => {
+    raw.prepare('UPDATE followup SET source = ? WHERE id = 1001').run('portal_owner_support_request');
+    const before = raw.prepare('SELECT * FROM followup WHERE id = 1001').get();
+    const audits = raw.prepare('SELECT * FROM audit_log ORDER BY id').all();
+    const res = await postStaff({ request: followupResolveRequest(status), env });
+    assert.equal(res.status, 409);
+    assert.deepEqual(await res.json(), { ok: false, error: 'use_support_status' });
+    assert.deepEqual(raw.prepare('SELECT * FROM followup WHERE id = 1001').get(), before);
+    assert.deepEqual(raw.prepare('SELECT * FROM audit_log ORDER BY id').all(), audits);
+  });
+
   test(`followup resolve rolls back on audit failure (${status})`, async () => {
     const before = raw.prepare('SELECT * FROM followup WHERE id = 1001').get();
     const auditsBefore = raw.prepare('SELECT * FROM audit_log ORDER BY id').all();
