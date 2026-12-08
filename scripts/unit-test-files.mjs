@@ -9,6 +9,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'agent-conversation.test.mjs',
   'site-helper.test.mjs',
   'canonical-hosts.test.mjs',
+  'social-footer.test.mjs',
   'event-photos.test.mjs',
   'assistant-handoff.test.mjs',
   'assistant-handoff-ui.test.mjs',

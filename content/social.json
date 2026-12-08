@@ -1,0 +1,10 @@
+{
+  "_note": "Legacy's own social profile URLs. Leave a value empty until the customer confirms the exact profile URL; an empty value renders nothing.",
+  "profiles": {
+    "facebook": "",
+    "instagram": "",
+    "linkedin": "",
+    "x": "",
+    "youtube": ""
+  }
+}
