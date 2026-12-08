@@ -665,6 +665,13 @@ footer h4 { color: #fff; font-size: 15px; margin-bottom: 14px; font-family: var(
 footer a { color: #eeddd2; text-decoration: none; display: block; padding: 3px 0; }
 footer a:hover { color: #fff; }
 .footer-grid { display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 36px; margin-bottom: 36px; }
+.footer-connect { display: flex; flex-wrap: wrap; gap: 18px 48px; margin-bottom: 26px; }
+.footer-connect h4 { margin-bottom: 8px; }
+.footer-connect ul { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 10px; }
+footer .footer-connect a { display: inline-flex; align-items: center; justify-content: center; width: 40px; height: 40px; padding: 0; border-radius: 50%; border: 1px solid rgba(255,255,255,0.28); color: #eeddd2; }
+footer .footer-connect a:hover { color: #fff; border-color: #fff; }
+footer .footer-connect a:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+.social-icon { width: 20px; height: 20px; display: block; }
 .footer-bottom { border-top: 1px solid rgba(255,255,255,0.12); padding-top: 22px; font-size: 12.5px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 
 /* ---------- Modal ---------- */

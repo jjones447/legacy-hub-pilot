@@ -15,6 +15,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import quote
 
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
@@ -195,6 +196,36 @@ SHARED_PAGES = [
 ]
 SHARED_PARTS = {"header": "_header.html.j2", "footer": "_footer.html.j2"}
 
+# Signed-in, transactional or placeholder pages get neither the footer social row nor the
+# share bar (legacy-caregiver-hub#54, Entry 894). staff.html is hand-authored and never rendered.
+NO_SOCIAL_PAGES = frozenset({"portal.html", "profile.html", "unsubscribe.html", "coming-soon.html", "staff.html"})
+SOCIAL_NETWORKS = ("facebook", "instagram", "linkedin", "x", "youtube")
+
+
+def load_social() -> dict:
+    """Return only the configured Legacy profile URLs; empty or non-https values render nothing."""
+    data = json.loads((ROOT / "content" / "social.json").read_text(encoding="utf-8"))
+    profiles = data.get("profiles", {})
+    unknown = set(profiles) - set(SOCIAL_NETWORKS)
+    if unknown:
+        raise SystemExit(f"content/social.json: unknown networks {sorted(unknown)}")
+    out = {}
+    for name in SOCIAL_NETWORKS:
+        url = (profiles.get(name) or "").strip()
+        if url and not url.startswith("https://"):
+            raise SystemExit(f"content/social.json: {name} must be an https:// URL or empty")
+        if url:
+            out[name] = url
+    return out
+
+
+def share_context(page: str) -> dict:
+    """Canonical page URL for the share bar, or nothing for excluded pages."""
+    if page in NO_SOCIAL_PAGES:
+        return {}
+    url = f"{SITE_URL}/" if page == "index.html" else f"{SITE_URL}/{page}"
+    return {"share_url": url, "share_url_encoded": quote(url, safe="")}
+
 
 def load_content() -> dict:
     resources = json.loads((ROOT / "content" / "resources.json").read_text(encoding="utf-8"))
@@ -208,7 +239,8 @@ def load_content() -> dict:
             "trusted_organizations": links["trusted_organizations"],
             "caregiver_recommended": links["caregiver_recommended"],
             "follow_and_learn": links["follow_and_learn"],
-            "caregiver_tools": links["caregiver_tools"]}
+            "caregiver_tools": links["caregiver_tools"],
+            "social_profiles": load_social()}
 
 
 def _env() -> Environment:
@@ -346,7 +378,7 @@ def render_shared(env: Environment, ctx: dict, versions: dict) -> dict:
     for page in SHARED_PAGES:
         html = (ROOT / page).read_text(encoding="utf-8")
         for part, tpl in SHARED_PARTS.items():
-            body = env.get_template(tpl).render(active_page="", **ctx)
+            body = env.get_template(tpl).render(active_page="", **ctx, **share_context(page))
             html = _replace_marked(html, part, body)
         head_content = render_head_for_page(env, page)
         html = _splice_head(html, head_content)
@@ -364,7 +396,7 @@ def render_all() -> dict:
 
     rendered = {}
     for page, tpl in PAGES.items():
-        html = env.get_template(tpl).render(**ctx)
+        html = env.get_template(tpl).render(**ctx, **share_context(page))
         if page == "coming-soon.html":
             html = _splice_head(html, render_coming_soon_head())
         else:
