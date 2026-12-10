@@ -9,7 +9,7 @@
 // The token is the only credential. It is never logged, echoed in a response other than the
 // person's own confirm form, or written to the audit log. The confirmed address is never shown.
 import { checkIpRequestLimit, IP_LIMITS } from '../_shared.mjs';
-import { confirmPendingSubscriber, isConfirmToken, CONFIRM_PATH } from '../../_lib/newsletter-optin.mjs';
+import { confirmPendingSubscriber, isConfirmToken, purgeStalePending, CONFIRM_PATH } from '../../_lib/newsletter-optin.mjs';
 import { isDoubleOptInEnabled, isContactSyncReady, syncConfirmedContact } from '../../_lib/newsletter-resend.mjs';
 import { NEWSLETTER_ORGANIZATION_NAME } from '../../_lib/newsletter.mjs';
 
@@ -76,6 +76,8 @@ export async function onRequestPost({ request, env, waitUntil }) {
   }
   let result;
   try {
+    // Bounded retention sweep on every confirm request (SEC2 condition 3).
+    await purgeStalePending(env.LEGACY_DB);
     const token = await readFormToken(request);
     result = await confirmPendingSubscriber(env.LEGACY_DB, token);
   } catch (e) {

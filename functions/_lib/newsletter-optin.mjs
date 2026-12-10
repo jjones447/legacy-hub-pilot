@@ -26,6 +26,11 @@ export const CONFIRM_TTL_HOURS = 48;
 export const RESEND_WINDOW_MINUTES = 15;
 export const MAX_SENDS = 5;
 export const CONFIRM_PATH = '/api/newsletter/confirm';
+// SEC2 condition 3: no pending row outlives expires_at + PENDING_RETENTION_DAYS. Every sign-up and
+// every confirm POST deletes at most PURGE_BATCH such rows. This sweep needs request traffic; with
+// none at all a scheduled job is needed to keep the bound (see the PR).
+export const PENDING_RETENTION_DAYS = 7;
+export const PURGE_BATCH = 100;
 
 const CONFIRM_TOKEN_PATTERN = /^[0-9a-f]{64}$/;
 
@@ -47,6 +52,43 @@ export function newConfirmToken() {
 export async function hashConfirmToken(token) {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+// SEC2 condition 1: outside production, confirmation mail goes only to allowlisted recipients.
+// NEWSLETTER_PREVIEW_ALLOWLIST is comma-separated: exact addresses (qa@example.org) and/or
+// exact domains written with a leading @ (@example.org). A domain entry matches only that exact
+// domain: no subdomains, no suffixes. Anything malformed is ignored. Empty or unset means no
+// recipient is allowed (fail closed). Production (ENVIRONMENT exactly 'production') is unchanged.
+const ALLOW_ADDRESS = /^[^\s@,]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const ALLOW_DOMAIN = /^@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+
+export function previewAllowlist(env) {
+  return String(env?.NEWSLETTER_PREVIEW_ALLOWLIST ?? '')
+    .split(',')
+    .map((entry) => entry.trim().toLowerCase())
+    .filter((entry) => ALLOW_ADDRESS.test(entry) || ALLOW_DOMAIN.test(entry));
+}
+
+export function isConfirmRecipientAllowed(env, email) {
+  if (env?.ENVIRONMENT === 'production') return true;
+  const address = normalizeSubscriberEmail(email);
+  const at = address.indexOf('@');
+  if (at < 1 || at !== address.lastIndexOf('@')) return false;
+  const domain = address.slice(at);
+  return previewAllowlist(env).some((entry) => (entry.startsWith('@') ? entry === domain : entry === address));
+}
+
+// Deletes at most PURGE_BATCH pending rows whose expiry is more than PENDING_RETENTION_DAYS past.
+export async function purgeStalePending(db, nowMs = Date.now()) {
+  const cutoff = sqlTime(nowMs - PENDING_RETENTION_DAYS * 24 * 3600 * 1000);
+  const result = await db
+    .prepare(
+      `DELETE FROM email_subscriber_pending WHERE id IN (
+         SELECT id FROM email_subscriber_pending WHERE expires_at < ? ORDER BY expires_at LIMIT ?)`
+    )
+    .bind(cutoff, PURGE_BATCH)
+    .run();
+  return Number(result?.meta?.changes ?? 0);
 }
 
 function escapeHtml(value) {
@@ -93,6 +135,14 @@ const ok = () => ({ status: OK.status, body: { ...OK.body } });
 // Never throws: a failed send or audit leaves the generic answer unchanged.
 async function deliver(db, env, { pendingId, email, firstName, token, origin }, fetchImpl) {
   try {
+    if (!isConfirmRecipientAllowed(env, email)) {
+      // Same generic answer to the form; nothing is sent. The audit names the pending id only.
+      await db
+        .prepare(`INSERT INTO audit_log (actor, action, entity, entity_id, after_json) VALUES ('system', 'newsletter.confirm_suppressed', 'email_subscriber_pending', ?, ?)`)
+        .bind(pendingId, JSON.stringify({ reason: 'not_allowlisted', environment: String(env?.ENVIRONMENT ?? 'unset').slice(0, 32) }))
+        .run();
+      return;
+    }
     const link = `${origin}${CONFIRM_PATH}?token=${token}`;
     const sent = await sendEmail(env, { to: email, ...confirmationEmail(link, firstName) }, fetchImpl);
     const providerStatus = Number.isInteger(sent.status) ? sent.status : -1;
@@ -131,6 +181,8 @@ export async function handleNewsletterDoubleOptIn(db, body, context) {
   const email = normalizeSubscriberEmail(body.email);
   const firstName = typeof body.first_name === 'string' && body.first_name.trim() ? body.first_name.trim() : null;
 
+  await purgeStalePending(db, nowMs);
+
   // A replay of the same form submission, wherever it landed.
   const dup = await db
     .prepare(
@@ -146,8 +198,9 @@ export async function handleNewsletterDoubleOptIn(db, body, context) {
   const existing = await db.prepare(`SELECT id FROM email_subscriber WHERE email = ?`).bind(email).first();
   if (existing) return ok();
 
-  // Expired pending rows never become subscribers; drop them so this address can start again.
-  await db.prepare(`DELETE FROM email_subscriber_pending WHERE expires_at <= ?`).bind(now).run();
+  // An expired pending row for this address never becomes a subscriber; drop it so the address
+  // can start again. (Other expired rows go through the bounded purge above.)
+  await db.prepare(`DELETE FROM email_subscriber_pending WHERE email = ? AND expires_at <= ?`).bind(email, now).run();
 
   const token = newConfirmToken();
   const tokenHash = await hashConfirmToken(token);

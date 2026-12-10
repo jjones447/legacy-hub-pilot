@@ -18,6 +18,7 @@ import { NEWSLETTER_FOOTER_ADDRESS, NEWSLETTER_ORGANIZATION_NAME, NEWSLETTER_CON
 import {
   confirmationEmail, confirmPendingSubscriber, handleNewsletterDoubleOptIn, hashConfirmToken, isConfirmToken,
   newConfirmToken, CONFIRM_TTL_HOURS, MAX_SENDS, RESEND_WINDOW_MINUTES,
+  isConfirmRecipientAllowed, previewAllowlist, purgeStalePending, PENDING_RETENTION_DAYS, PURGE_BATCH,
 } from '../functions/_lib/newsletter-optin.mjs';
 import {
   isDoubleOptInEnabled, isContactSyncReady, svixSignature, syncConfirmedContact, syncUnsubscribedContact,
@@ -95,7 +96,8 @@ afterEach(() => {
 const ON = (extra = {}) => ({
   LEGACY_DB: db, ENVIRONMENT: 'preview', PREVIEW_MAIL_ENABLED: '1', NEWSLETTER_DOUBLE_OPTIN: '1',
   EMAIL_API_KEY: 're_fake_sending_key', NEWSLETTER_RESEND_API_KEY: 're_fake_contacts_key',
-  NEWSLETTER_SEGMENT_ID: SEGMENT, NEWSLETTER_WEBHOOK_SECRET: WEBHOOK_SECRET, ...extra,
+  NEWSLETTER_SEGMENT_ID: SEGMENT, NEWSLETTER_WEBHOOK_SECRET: WEBHOOK_SECRET,
+  NEWSLETTER_PREVIEW_ALLOWLIST: '@example.invalid', ...extra,
 });
 // Phase-1 production environment, with every new key present but the flag unset.
 const OFF = (extra = {}) => ({
@@ -319,9 +321,120 @@ test('a confirm link works once; a used, expired, unknown or malformed link gets
   const expiredAt = Date.now() + (CONFIRM_TTL_HOURS * 3600 + 1) * 1000;
   assert.deepEqual(await confirmPendingSubscriber(db, late, { now: expiredAt }), { status: 'invalid' });
   assert.equal(raw.prepare(`SELECT COUNT(*) AS n FROM email_subscriber WHERE email = 'late.reader@example.invalid'`).get().n, 0);
-  // The next sign-up clears expired rows; they never become subscribers.
+  const lateRows = () => raw.prepare(`SELECT COUNT(*) AS n FROM email_subscriber_pending WHERE email = 'late.reader@example.invalid'`).get().n;
+  // Another address signing up just after expiry leaves it for the bounded purge (within 7 days).
   await handleNewsletterDoubleOptIn(db, signup({ email: 'someone.else@example.invalid' }), { env: ON(), origin: SITE, now: expiredAt });
-  assert.equal(raw.prepare(`SELECT COUNT(*) AS n FROM email_subscriber_pending WHERE email = 'late.reader@example.invalid'`).get().n, 0);
+  assert.equal(lateRows(), 1);
+  // The same address signing up again starts fresh with a new link that works.
+  await handleNewsletterDoubleOptIn(db, signup({ email: 'late.reader@example.invalid' }), { env: ON(), origin: SITE, now: expiredAt });
+  const fresh = tokenFrom(emails().at(-1));
+  assert.notEqual(fresh, late);
+  assert.equal((await confirmPendingSubscriber(db, fresh, { now: expiredAt })).status, 'confirmed');
+  assert.equal(lateRows(), 0);
+});
+
+// ---------- SEC2 condition 1: non-production recipient allowlist ----------
+
+test('allowlist: exact addresses and exact @domains only; no subdomain, suffix or look-alike matches', () => {
+  const env = (list, ENVIRONMENT = 'preview') => ({ ENVIRONMENT, NEWSLETTER_PREVIEW_ALLOWLIST: list });
+  const staging = env(' @EmpyreanConsulting.com , qa.inbox@example.org, example.net, @, bogus, @bad_domain, a@b@c.org ');
+  assert.deepEqual(previewAllowlist(staging), ['@empyreanconsulting.com', 'qa.inbox@example.org']);
+  const allowed = (email, e = staging) => isConfirmRecipientAllowed(e, email);
+  assert.equal(allowed('someone@empyreanconsulting.com'), true);
+  assert.equal(allowed('  Someone@EmpyreanConsulting.COM '), true, 'normalized before matching');
+  assert.equal(allowed('qa.inbox@example.org'), true);
+  for (const email of [
+    'x@evil-empyreanconsulting.com', 'x@sub.empyreanconsulting.com', 'x@empyreanconsulting.com.evil.net',
+    'x@empyreanconsulting.co', 'empyreanconsulting.com@evil.net', 'x@evil.net', 'other@example.org',
+    'qa.inbox@example.org.evil.net', 'qa.inbox@sub.example.org', 'xqa.inbox@example.org', 'x@example.net',
+    'a@b@empyreanconsulting.com', '', '@empyreanconsulting.com',
+  ]) assert.equal(allowed(email), false, email);
+  // Fail closed: empty or unset list sends nothing outside production, including an unset ENVIRONMENT.
+  for (const e of [env(''), env(undefined), env(' , '), env('bogus'), env('@example.invalid', undefined), env('@example.invalid', 'development')]) {
+    assert.equal(isConfirmRecipientAllowed(e, 'reader@example.org'), false);
+  }
+  // Production is unchanged by the allowlist.
+  assert.equal(isConfirmRecipientAllowed(env('', 'production'), 'anyone@example.org'), true);
+  assert.equal(isConfirmRecipientAllowed(env('@example.invalid', undefined), 'reader@example.invalid'), true, 'unset ENVIRONMENT still honors the list');
+});
+
+test('staging sends only to allowlisted recipients; others get the same answer, no send and an id-only audit', async () => {
+  const env = ON({ NEWSLETTER_PREVIEW_ALLOWLIST: 'qa.reader@example.invalid, @qa.example.invalid' });
+  const answers = [];
+  for (const email of ['qa.reader@example.invalid', 'someone@qa.example.invalid', 'stranger@example.invalid',
+    'x@sub.qa.example.invalid', 'x@evil-qa.example.invalid']) {
+    const res = await join(signup({ email }), env);
+    answers.push([res.status, await res.text()]);
+  }
+  assert.equal(new Set(answers.map(JSON.stringify)).size, 1, 'identical generic answer');
+  assert.deepEqual(answers[0], [200, '{"ok":true}']);
+  assert.deepEqual(emails().map((c) => c.body.to[0]), ['qa.reader@example.invalid', 'someone@qa.example.invalid']);
+  const suppressed = raw.prepare(`SELECT entity, entity_id, after_json FROM audit_log WHERE action = 'newsletter.confirm_suppressed' ORDER BY id`).all();
+  const pendingIds = Object.fromEntries(rows('email_subscriber_pending').map((r) => [r.email, r.id]));
+  assert.deepEqual(suppressed.map((a) => a.entity_id),
+    ['stranger@example.invalid', 'x@sub.qa.example.invalid', 'x@evil-qa.example.invalid'].map((e) => pendingIds[e]));
+  assert.ok(suppressed.every((a) => a.entity === 'email_subscriber_pending'));
+  assert.deepEqual(JSON.parse(suppressed[0].after_json), { reason: 'not_allowlisted', environment: 'preview' });
+  await assertAuditClean();
+
+  // Empty list: nothing is sent at all.
+  calls.length = 0;
+  for (const list of ['', undefined]) {
+    const res = await join(signup({ email: `empty.${list ?? 'unset'}@example.invalid` }), ON({ NEWSLETTER_PREVIEW_ALLOWLIST: list }));
+    assert.deepEqual(await res.json(), { ok: true });
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('production ignores the allowlist (behaviour unchanged; production has its own review)', async () => {
+  const res = await join(signup({ email: 'anyone@example.invalid' }), ON({ ENVIRONMENT: 'production', PREVIEW_MAIL_ENABLED: undefined, NEWSLETTER_PREVIEW_ALLOWLIST: undefined }));
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.deepEqual(emails().map((c) => c.body.to[0]), ['anyone@example.invalid']);
+});
+
+// ---------- SEC2 condition 3: bounded pending-row purge ----------
+
+function seedPending(id, expiresAt) {
+  raw.prepare(`INSERT INTO email_subscriber_pending (id, email, source, external_ref, consent_text, confirm_token_hash, expires_at, last_sent_at)
+    VALUES (?, ?, 'seed', ?, 'c', ?, ?, '2026-01-01 00:00:00')`).run(id, `${id}@example.invalid`, id, id.padEnd(64, '0'), expiresAt);
+}
+const sqlAt = (ms) => new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
+const DAY = 24 * 3600 * 1000;
+
+test('purge removes only pending rows more than 7 days past expiry, on every sign-up and confirm request', async () => {
+  const now = Date.now();
+  const seed = () => {
+    raw.exec('DELETE FROM email_subscriber_pending');
+    seedPending('past_bound', sqlAt(now - 8 * DAY));
+    seedPending('just_past_bound', sqlAt(now - PENDING_RETENTION_DAYS * DAY - 60 * 1000));
+    seedPending('inside_bound', sqlAt(now - PENDING_RETENTION_DAYS * DAY + 3600 * 1000));
+    seedPending('just_expired', sqlAt(now - DAY));
+    seedPending('live', sqlAt(now + DAY));
+  };
+  const left = () => rows('email_subscriber_pending').map((r) => r.id).filter((id) => !id.startsWith('pend_')).sort();
+  const kept = ['inside_bound', 'just_expired', 'live'];
+
+  seed();
+  await join(signup({ email: 'new.reader@example.invalid' }));
+  assert.deepEqual(left(), kept, 'sign-up');
+  seed();
+  await join(signup({ email: 'already@example.invalid', external_ref: 'x' }), OFF()); // flag off: no sweep
+  await join(signup({ email: 'already@example.invalid' }));                            // existing address: still sweeps
+  assert.deepEqual(left(), kept, 'sign-up for an existing address');
+  seed();
+  assert.equal((await confirmPost('not-a-token')).status, 400);
+  assert.deepEqual(left(), kept, 'confirm request, even with a bad token');
+  // Purged rows leave no audit (they never held consent) and the audit stays address-free.
+  await assertAuditClean();
+});
+
+test('purge is bounded per request and drains a backlog over successive requests', async () => {
+  const now = Date.now();
+  for (let i = 0; i < PURGE_BATCH + 50; i++) seedPending(`stale_${String(i).padStart(3, '0')}`, sqlAt(now - 30 * DAY));
+  assert.equal(await purgeStalePending(db, now), PURGE_BATCH);
+  assert.equal(count('email_subscriber_pending'), 50);
+  assert.equal(await purgeStalePending(db, now), 50);
+  assert.equal(await purgeStalePending(db, now), 0);
 });
 
 test('two clicks at once on the same link subscribe once and audit once', async () => {
