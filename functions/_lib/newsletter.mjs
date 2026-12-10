@@ -14,6 +14,11 @@ export const NEWSLETTER_CONSENT_TEXT =
 
 export const NEWSLETTER_DEFAULT_SOURCE = 'site_form:newsletter';
 
+// Sender identity for every list email (the double opt-in confirmation now, broadcasts later).
+// One value each, so a future broadcast template reuses exactly the same footer.
+export const NEWSLETTER_ORGANIZATION_NAME = 'Legacy Home & Respite Care Foundation';
+export const NEWSLETTER_FOOTER_ADDRESS = 'PO Box 250403, Milwaukee, WI 53225';
+
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const TOKEN_PATTERN = /^[0-9a-f]{32}$/;
 const MAX_EMAIL = 254;
@@ -129,7 +134,9 @@ export async function handleNewsletter(db, body) {
 
 // POST /api/unsubscribe. Known and unknown tokens get the same answer (no enumeration);
 // repeating an unsubscribe changes nothing.
-export async function handleUnsubscribe(db, body) {
+// options.onUnsubscribed(email) is called only when THIS request changed the row (double
+// opt-in uses it to mark the Resend contact unsubscribed). Without it, nothing else runs.
+export async function handleUnsubscribe(db, body, options = {}) {
   const token = body && typeof body === 'object' ? body.token : undefined;
   if (!isUnsubscribeToken(token)) return { status: 400, body: { ok: false, error: 'invalid_request' } };
 
@@ -154,6 +161,15 @@ export async function handleUnsubscribe(db, body) {
         .bind(row.id, JSON.stringify({ status: 'subscribed' }), JSON.stringify({ status: 'unsubscribed' })),
     ]);
     confirmBatch(results, 2);
+    if (typeof options.onUnsubscribed === 'function' && results[0]?.meta?.changes === 1) {
+      // Best effort: the unsubscribe above is already committed and the answer stays the same.
+      try {
+        const changed = await db.prepare(`SELECT email FROM email_subscriber WHERE id = ?`).bind(row.id).first();
+        if (changed?.email) await options.onUnsubscribed(changed.email);
+      } catch {
+        console.error('newsletter unsubscribe follow-up unavailable');
+      }
+    }
   }
   return { status: 200, body: { ok: true } };
 }

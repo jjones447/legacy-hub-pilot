@@ -2,6 +2,8 @@
 // No handler exports, so Pages creates no route for this file. Tested directly
 // in tests/intake.test.mjs against the real schema via node:sqlite.
 import { handleNewsletter, validateNewsletter } from '../_lib/newsletter.mjs';
+import { handleNewsletterDoubleOptIn } from '../_lib/newsletter-optin.mjs';
+import { isDoubleOptInEnabled } from '../_lib/newsletter-resend.mjs';
 
 // 'newsletter' (email list, schema/0020) writes only email_subscriber: no caregiver record.
 export const INTAKE_KINDS = ['support_request', 'membership', 'event_registration', 'grant_application', 'newsletter'];
@@ -29,10 +31,17 @@ const KIND_TABLE = {
   grant_application: 'grant_application',
 };
 
-export async function handleIntake(db, body) {
+// newsletter: optional { env, origin, waitUntil } from the endpoint. Only when env turns
+// NEWSLETTER_DOUBLE_OPTIN on does a sign-up wait for email confirmation (#158); otherwise it is
+// the unchanged phase-1 path.
+export async function handleIntake(db, body, newsletter = null) {
   // Email-list sign-ups keep the intake conventions (validation, IP limit, idempotency on
-  // (source, external_ref)) but never touch caregiver, followup or any email sender.
-  if (body && typeof body === 'object' && body.kind === 'newsletter') return handleNewsletter(db, body);
+  // (source, external_ref)) but never touch caregiver or followup. Phase 1 sends no email;
+  // with double opt-in on, the only email is the confirmation link.
+  if (body && typeof body === 'object' && body.kind === 'newsletter') {
+    if (newsletter && isDoubleOptInEnabled(newsletter.env)) return handleNewsletterDoubleOptIn(db, body, newsletter);
+    return handleNewsletter(db, body);
+  }
   const err = validateIntake(body);
   if (err) return { status: 400, body: { ok: false, error: err } };
 
@@ -168,6 +177,7 @@ export const IP_LIMITS = {
   portalLogin: { action: 'portal.login_ip', limit: 20, windowMinutes: 15 },
   intake: { action: 'intake.submit_ip', limit: 10, windowMinutes: 60 },
   unsubscribe: { action: 'unsubscribe.submit_ip', limit: 20, windowMinutes: 60 },
+  newsletterConfirm: { action: 'newsletter_confirm.submit_ip', limit: 20, windowMinutes: 60 },
 };
 
 async function sha256Hex(text) {

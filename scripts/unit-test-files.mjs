@@ -5,6 +5,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'partnership-preview.test.mjs',
   'people-add.test.mjs',
   'email-list.test.mjs',
+  'email-list-double-optin.test.mjs',
   'membership-continuation.test.mjs',
   'agent-conversation.test.mjs',
   'site-helper.test.mjs',
