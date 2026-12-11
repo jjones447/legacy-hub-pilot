@@ -7,6 +7,8 @@ import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import vm from 'node:vm';
+import { JSDOM } from 'jsdom';
 import { handleIntake } from '../functions/api/_shared.mjs';
 import { onRequestPost as postIntake } from '../functions/api/intake.js';
 import { onRequestPost as postUnsubscribe } from '../functions/api/unsubscribe.js';
@@ -62,6 +64,8 @@ const SECRET_BYTES = new Uint8Array(Array.from({ length: 24 }, (_, i) => (i * 37
 const WEBHOOK_SECRET = 'whsec_' + Buffer.from(SECRET_BYTES).toString('base64');
 const SEGMENT = 'seg-fictional-0001';
 const SITE = 'https://customer-test.example.invalid';
+// The one body every accepted flag-on sign-up gets (the confirm hint is the same for every address).
+const ACCEPTED = { ok: true, confirm: true };
 
 let raw;
 let db;
@@ -239,7 +243,7 @@ test('flag on: sign-up waits as pending, the email carries a one-time link, and 
   const res = await join(signup({ email: '  Fictional.Reader@Example.INVALID ', first_name: ' Ada ' }));
   const text = await res.text();
   assert.equal(res.status, 200);
-  assert.deepEqual(JSON.parse(text), { ok: true });
+  assert.deepEqual(JSON.parse(text), ACCEPTED);
   assert.equal(count('email_subscriber'), 0, 'not on the list until confirmed');
   const [pending] = rows('email_subscriber_pending');
   assert.equal(pending.email, 'fictional.reader@example.invalid');
@@ -367,7 +371,7 @@ test('staging sends only to allowlisted recipients; others get the same answer, 
     answers.push([res.status, await res.text()]);
   }
   assert.equal(new Set(answers.map(JSON.stringify)).size, 1, 'identical generic answer');
-  assert.deepEqual(answers[0], [200, '{"ok":true}']);
+  assert.deepEqual(answers[0], [200, '{"ok":true,"confirm":true}']);
   assert.deepEqual(emails().map((c) => c.body.to[0]), ['qa.reader@example.invalid', 'someone@qa.example.invalid']);
   const suppressed = raw.prepare(`SELECT entity, entity_id, after_json FROM audit_log WHERE action = 'newsletter.confirm_suppressed' ORDER BY id`).all();
   const pendingIds = Object.fromEntries(rows('email_subscriber_pending').map((r) => [r.email, r.id]));
@@ -381,14 +385,14 @@ test('staging sends only to allowlisted recipients; others get the same answer, 
   calls.length = 0;
   for (const list of ['', undefined]) {
     const res = await join(signup({ email: `empty.${list ?? 'unset'}@example.invalid` }), ON({ NEWSLETTER_PREVIEW_ALLOWLIST: list }));
-    assert.deepEqual(await res.json(), { ok: true });
+    assert.deepEqual(await res.json(), ACCEPTED);
   }
   assert.equal(calls.length, 0);
 });
 
 test('production ignores the allowlist (behaviour unchanged; production has its own review)', async () => {
   const res = await join(signup({ email: 'anyone@example.invalid' }), ON({ ENVIRONMENT: 'production', PREVIEW_MAIL_ENABLED: undefined, NEWSLETTER_PREVIEW_ALLOWLIST: undefined }));
-  assert.deepEqual(await res.json(), { ok: true });
+  assert.deepEqual(await res.json(), ACCEPTED);
   assert.deepEqual(emails().map((c) => c.body.to[0]), ['anyone@example.invalid']);
 });
 
@@ -463,7 +467,7 @@ test('new, pending, subscribed and unsubscribed addresses all get the same answe
     answers.push([res.status, await res.text()]);
   }
   assert.deepEqual(new Set(answers.map(JSON.stringify)).size, 1, 'one identical answer for every case');
-  assert.deepEqual(answers[0], [200, '{"ok":true}']);
+  assert.deepEqual(answers[0], [200, '{"ok":true,"confirm":true}']);
   assert.deepEqual(rows('email_subscriber'), before, 'existing rows, including the unsubscribe, are untouched');
   assert.equal(emails().length, mailsBefore + 1, 'only the brand-new address got an email (pending is inside its re-send window)');
   assert.deepEqual(emails().at(-1).body.to, ['brand.new@example.invalid']);
@@ -473,7 +477,7 @@ test('new, pending, subscribed and unsubscribed addresses all get the same answe
 test('sign-up email is sent after the response when the runtime offers waitUntil', async () => {
   let deferred;
   const res = await postIntake({ request: jsonRequest(SITE + '/api/intake', signup()), env: ON(), waitUntil: (p) => { deferred = p; } });
-  assert.deepEqual(await res.json(), { ok: true });
+  assert.deepEqual(await res.json(), ACCEPTED);
   assert.ok(deferred, 'delivery handed to waitUntil');
   await deferred;
   assert.equal(emails().length, 1);
@@ -488,7 +492,7 @@ test('a pending address is re-sent at most once per window, with a fresh link, a
   assert.equal(emails().length, 1, 'inside the window: no second email');
   const later = t0 + (RESEND_WINDOW_MINUTES + 1) * 60 * 1000;
   const res = await handleNewsletterDoubleOptIn(db, signup({ external_ref: 'c', first_name: 'Other' }), ctx(later));
-  assert.deepEqual(res.body, { ok: true });
+  assert.deepEqual(res.body, ACCEPTED);
   assert.equal(emails().length, 2);
   const second = tokenFrom(emails()[1]);
   assert.notEqual(second, first);
@@ -509,7 +513,7 @@ test('a replay of the same form submission reports duplicate and sends nothing m
   const body = signup({ external_ref: 'same-session' });
   await join(body);
   const res = await join({ ...body });
-  assert.deepEqual(await res.json(), { ok: true, duplicate: true });
+  assert.deepEqual(await res.json(), { ...ACCEPTED, duplicate: true });
   assert.equal(emails().length, 1);
 });
 
@@ -522,7 +526,7 @@ test('confirm is rate limited per client address', async () => {
 test('staging without the preview mail opt-in sends nothing but still answers the same', async () => {
   const env = ON({ PREVIEW_MAIL_ENABLED: undefined });
   const res = await join(signup(), env);
-  assert.deepEqual(await res.json(), { ok: true });
+  assert.deepEqual(await res.json(), ACCEPTED);
   assert.equal(emails().length, 0, 'canSendEmail gating is unchanged');
   assert.equal(count('email_subscriber_pending'), 1);
   const audit = raw.prepare(`SELECT after_json FROM audit_log WHERE action = 'newsletter.confirm_email_failed'`).get();
@@ -579,7 +583,7 @@ test('site unsubscribe marks the Resend contact unsubscribed once; a repeat call
 test('Resend failures never reach the user and are logged without addresses, keys or tokens', async () => {
   fetchReply = () => { throw new Error('network down for fictional.reader@example.invalid'); };
   const res = await join(signup());
-  assert.deepEqual(await res.json(), { ok: true });
+  assert.deepEqual(await res.json(), ACCEPTED);
   fetchReply = (url) => (url.endsWith('/emails') ? { ok: true, status: 200 } : { ok: false, status: 500 });
   await join(signup({ email: 'second@example.invalid' }));
   const token = tokenFrom(emails().at(-1));
@@ -732,4 +736,110 @@ test('the confirm page and webhook are public routes (not behind the staff guard
   assert.equal(await status('/api/newsletter/confirm?token=' + 'a'.repeat(64)), 200);
   assert.equal(await status('/api/newsletter/confirm', 'POST'), 200);
   assert.equal(await status('/api/webhooks/resend', 'POST'), 200);
+});
+
+// ---------- Home page success message is flag-aware (pre-production prerequisite) ----------
+// The real home page form markup and the real app.js run in jsdom; the form's fetch goes to the
+// real intake endpoint. Flag off: the response and the shipped note are exactly as before.
+// Flag on: every accepted outcome gets the same body and the same check-your-inbox note.
+
+const EMAIL_LIST_FORM = read('index.html').match(/<form id="emailListForm"[\s\S]*?<\/form>/)[0];
+const SHIPPED_NOTE = EMAIL_LIST_FORM.match(/<div class="success-note" data-intake-success[^>]*>([\s\S]*?)<\/div>/)[1];
+const APP_SOURCE = (() => { const app = read('app.js'); return app.slice(0, app.indexOf('/* ---------- Resource hub:')); })();
+
+async function homePageSignup(email, env) {
+  const dom = new JSDOM(`<!doctype html><body>${EMAIL_LIST_FORM}</body>`, { url: SITE + '/', runScripts: 'outside-only' });
+  const { window } = dom;
+  let posted;
+  const exchange = new Promise((resolve) => { posted = resolve; });
+  window.fetch = (url, init) => {
+    const done = (async () => {
+      assert.equal(url, '/api/intake');
+      const res = await join(JSON.parse(init.body), env);
+      return { res, text: await res.clone().text() };
+    })();
+    posted(done);
+    return done.then((x) => x.res);
+  };
+  vm.runInContext(APP_SOURCE + '\n;globalThis.__emailList = { initEmailListForm, submitEmailList };', dom.getInternalVMContext());
+  window.__emailList.initEmailListForm();
+  window.document.getElementById('emailListEmail').value = email;
+  window.__emailList.submitEmailList({ preventDefault() {} });
+  const { res, text } = await exchange;
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+  const note = window.document.querySelector('#emailListForm [data-intake-success]');
+  return { status: res.status, text, noteHtml: note.innerHTML, noteText: note.textContent, shown: note.style.display };
+}
+
+async function seedExistingAddresses() {
+  await handleIntake(db, signup({ email: 'already.on@example.invalid' }));
+  await handleIntake(db, signup({ email: 'left.before@example.invalid' }));
+  const leaver = rows('email_subscriber').find((r) => r.email === 'left.before@example.invalid');
+  await run(postUnsubscribe, jsonRequest(SITE + '/api/unsubscribe', { token: leaver.unsubscribe_token }), OFF());
+}
+
+test('flag off: the sign-up answer and the home page note are exactly as today for every outcome', async () => {
+  await seedExistingAddresses();
+  assert.match(SHIPPED_NOTE, /^Thank you\. We've received your request to join the Legacy email list\./);
+  for (const flag of [undefined, '0', 'false']) {
+    const env = OFF(flag === undefined ? {} : { NEWSLETTER_DOUBLE_OPTIN: flag });
+    for (const email of [`new.${flag ?? 'unset'}@example.invalid`, 'already.on@example.invalid', 'left.before@example.invalid']) {
+      const out = await homePageSignup(email, env);
+      assert.deepEqual([out.status, out.text], [200, '{"ok":true}'], `${flag}/${email}: unchanged response`);
+      assert.equal(out.shown, 'block');
+      assert.equal(out.noteHtml, SHIPPED_NOTE, `${flag}/${email}: the shipped note, byte for byte`);
+      assert.doesNotMatch(out.noteText, /check your inbox/i);
+    }
+  }
+  // A replayed submission with the flag off still has no confirm hint.
+  const body = signup({ external_ref: 'off-replay' });
+  await join(body, OFF());
+  assert.deepEqual(await (await join({ ...body }, OFF())).json(), { ok: true, duplicate: true });
+  assert.equal(calls.length, 0);
+});
+
+test('flag on: every accepted outcome gets one identical answer and the same check-your-inbox note', async () => {
+  await seedExistingAddresses();
+  const env = ON({ NEWSLETTER_PREVIEW_ALLOWLIST: '@example.invalid' });
+  await join(signup({ email: 'waiting@example.invalid' }), env);
+  const outcomes = [];
+  for (const [email, e] of [
+    ['brand.new@example.invalid', env],               // new
+    ['waiting@example.invalid', env],                 // already pending (inside the re-send window)
+    ['already.on@example.invalid', env],              // subscribed
+    ['LEFT.before@example.invalid', env],             // unsubscribed
+    ['outsider@example.org', env],                    // not on the staging allowlist: no email
+  ]) outcomes.push(await homePageSignup(email, e));
+  assert.equal(new Set(outcomes.map((o) => o.text)).size, 1, 'identical response body');
+  assert.equal(new Set(outcomes.map((o) => o.noteHtml)).size, 1, 'identical note');
+  assert.deepEqual(outcomes.map((o) => o.status), [200, 200, 200, 200, 200]);
+  assert.equal(outcomes[0].text, '{"ok":true,"confirm":true}');
+  const { noteHtml, noteText, shown } = outcomes[0];
+  assert.equal(shown, 'block');
+  assert.match(noteText, /^Thanks! Please check your inbox and click the link to confirm\./);
+  assert.match(noteHtml, /previously unsubscribed and want to rejoin, please <a href="about\.html#contact">contact Legacy<\/a>\.$/);
+  assert.doesNotMatch(noteText, /(?<!un)subscribed\b|you're in|welcome to/i, 'never claims a subscription');
+  assert.equal(count('email_subscriber_pending'), 3, 'waiting, brand.new and the suppressed outsider');
+  assert.deepEqual(emails().map((c) => c.body.to[0]).sort(), ['brand.new@example.invalid', 'waiting@example.invalid']);
+});
+
+test('flag on: the confirm hint is only on accepted sign-ups, never on refusals', async () => {
+  const bad = await join(signup({ email: 'not-an-address' }));
+  assert.equal(bad.status, 400);
+  assert.equal('confirm' in await bad.json(), false);
+  const nonJson = await run(postIntake, new Request(SITE + '/api/intake', { method: 'POST', body: '{', headers: { 'CF-Connecting-IP': nextIp() } }), ON());
+  assert.equal(nonJson.status, 400);
+  assert.equal('confirm' in await nonJson.json(), false);
+  let limited;
+  for (let i = 0; i < 11; i++) limited = await run(postIntake, jsonRequest(SITE + '/api/intake', signup({ email: `burst.${i}@example.invalid` }), '198.51.100.77'), ON());
+  assert.equal(limited.status, 429);
+  assert.deepEqual(await limited.json(), { ok: false, error: 'rate_limited' });
+});
+
+test('the page markup itself is not changed by the flag-aware message', () => {
+  for (const path of ['index.html', 'templates/index.html.j2']) {
+    const note = read(path).match(/<form id="emailListForm"[\s\S]*?<div class="success-note" data-intake-success[^>]*>([\s\S]*?)<\/div>/)[1];
+    assert.equal(note, "Thank you. We've received your request to join the Legacy email list. If you previously unsubscribed and want to rejoin, please <a href=\"about.html#contact\">contact Legacy</a>.", path);
+    assert.doesNotMatch(read(path), /check your inbox/i, `${path}: the confirm copy lives in app.js and only shows on the server hint`);
+  }
 });

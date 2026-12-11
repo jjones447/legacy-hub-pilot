@@ -337,6 +337,22 @@ function showEmailListState(form, state, focusResult) {
   if (focusResult && result && typeof result.focus === 'function') result.focus();
 }
 
+// Double opt-in (#158): the server adds `confirm: true` to every accepted sign-up, alike for every
+// address, only while NEWSLETTER_DOUBLE_OPTIN is on. Then the success note asks the person to
+// confirm by email. Without the hint (flag off) the note is left exactly as the page ships it.
+const EMAIL_LIST_CONFIRM_TEXT = 'Thanks! Please check your inbox and click the link to confirm. ' +
+  'If no email arrives, you may already be on the list. ' +
+  'If you previously unsubscribed and want to rejoin, please ';
+
+function showEmailListConfirmPrompt(form) {
+  const note = form.querySelector('[data-intake-success]');
+  if (!note) return;
+  const contact = note.querySelector('a[href="about.html#contact"]');
+  note.textContent = EMAIL_LIST_CONFIRM_TEXT;
+  if (contact) note.append(contact, '.');
+  else note.append('contact Legacy.');
+}
+
 // The sign-up form ships with its button disabled and no named fields (#302 review P3); it is
 // enabled only once this script is running and the submit dispatcher handles it.
 function initEmailListForm() {
@@ -371,7 +387,8 @@ function submitEmailList(e) {
     return false;
   }
   showEmailListState(form, { phase: 'pending' });
-  Promise.resolve().then(() => postIntake(form, payload)).then(function () {
+  Promise.resolve().then(() => postIntake(form, payload)).then(function (result) {
+    if (result && result.confirm === true) showEmailListConfirmPrompt(form);
     showEmailListState(form, { phase: 'success' }, true);
   }).catch(function (error) {
     showEmailListState(form, { phase: 'error', message: error && error.status === 429

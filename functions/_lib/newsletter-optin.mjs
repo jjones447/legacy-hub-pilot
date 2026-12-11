@@ -6,8 +6,8 @@
 // on the emailed link. Confirming moves the row into email_subscriber as 'subscribed'.
 //
 // Invariants carried over from phase 1 (#302 review):
-// - Every accepted sign-up answers the same 200 { ok: true }: new, pending, already
-//   subscribed or previously unsubscribed are indistinguishable. The email is sent after the
+// - Every accepted sign-up answers the same 200 { ok: true, confirm: true }: new, pending,
+//   already subscribed or previously unsubscribed are indistinguishable. The email is sent after the
 //   response where the runtime allows it (waitUntil), so timing does not tell them apart either.
 // - An anonymous request never changes an email_subscriber row and never undoes an unsubscribe:
 //   an address that already has a row gets no email and no pending row.
@@ -28,7 +28,7 @@ export const MAX_SENDS = 5;
 export const CONFIRM_PATH = '/api/newsletter/confirm';
 // SEC2 condition 3: no pending row outlives expires_at + PENDING_RETENTION_DAYS. Every sign-up and
 // every confirm POST deletes at most PURGE_BATCH such rows. This sweep needs request traffic; with
-// none at all a scheduled job is needed to keep the bound (see the PR).
+// none at all, the daily staging Worker workers/newsletter-purge-staging runs this same function.
 export const PENDING_RETENTION_DAYS = 7;
 export const PURGE_BATCH = 100;
 
@@ -128,8 +128,13 @@ function confirmBatch(results, expected) {
   }
 }
 
-const OK = Object.freeze({ status: 200, body: { ok: true } });
-const ok = () => ({ status: OK.status, body: { ...OK.body } });
+// Every accepted flag-on sign-up answers this one body, whatever happened to the address (new,
+// pending, already subscribed, unsubscribed, not allowlisted, or a lost race). `confirm: true`
+// only tells the home page form to ask the person to check their inbox; it says the same thing
+// for every address, so it reveals nothing about list membership. The flag-off path
+// (handleNewsletter) never adds it, so production answers stay byte-for-byte as before.
+export const ACCEPTED_BODY = Object.freeze({ ok: true, confirm: true });
+const ok = () => ({ status: 200, body: { ...ACCEPTED_BODY } });
 
 // Sends the confirmation email and records the provider outcome against the pending id.
 // Never throws: a failed send or audit leaves the generic answer unchanged.
@@ -191,7 +196,8 @@ export async function handleNewsletterDoubleOptIn(db, body, context) {
     )
     .bind(source, externalRef, source, externalRef)
     .first();
-  if (dup) return { status: 200, body: { ok: true, duplicate: true } };
+  // A replay keeps the intake-wide duplicate marker and the same confirm hint.
+  if (dup) return { status: 200, body: { ...ACCEPTED_BODY, duplicate: true } };
 
   // Any existing subscriber row, subscribed OR unsubscribed, is left exactly as it is, and no
   // email goes to it (#302 review P1). Same generic answer.
