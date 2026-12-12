@@ -23,7 +23,7 @@ access table c7543422085). Staff-only. Nothing changes until both gates below ar
   it can't be written, nothing is shown (SEC2 c7642746247 Q4). An archived caregiver's journey is hidden, not
   shown read-only; the records are kept.
 - The actor is the verified Staff identity, rechecked as an **active** `staff_member` inside every write; a
-  deactivated member or a service token writes nothing. Archived caregivers are read-only.
+  deactivated member or a service token writes nothing. An archived caregiver's journey cannot change.
 - Each write is one D1 batch: the change, its history row and its audit row commit together or not at all.
 - Saves are compare-and-swap on `revision`; a stale save is refused (`409 stale_revision`) and the page reloads.
 - A retried "Add need" with the same `request_id` is one need; the same id with different content is refused.
