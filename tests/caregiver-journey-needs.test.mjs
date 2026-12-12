@@ -90,6 +90,19 @@ test('a retried create is one need; the same key with a different payload confli
   assert.equal(count('audit_log'), 1);
 });
 
+test('a retry answers a minimal acknowledgement, only inside the create boundary (ct-3b r6310424222 item 3)', async () => {
+  const first = await journey.createNeed(db, STAFF, 'cg1', need());
+  const again = await journey.createNeed(db, OTHER_STAFF, 'cg1', need());
+  assert.deepEqual({ ...again, need: { ...again.need } }, { ok: true, status: 200, replayed: true, need: { id: first.need.id } });
+  assert.equal((await journey.createNeed(db, GONE_STAFF, 'cg1', need())).error, 'staff_inactive');
+  assert.equal((await journey.createNeed(db, GONE_STAFF, 'cg1', need({ source: 'staff_other' }))).error, 'staff_inactive',
+    'an inactive caller learns nothing about the key, not even a conflict');
+  raw.exec("UPDATE caregiver SET status = 'archived' WHERE id = 'cg1'");
+  const archived = await journey.createNeed(db, STAFF, 'cg1', need());
+  assert.deepEqual({ ...archived }, { ok: false, status: 404, error: 'caregiver not found' });
+  assert.equal(count('caregiver_need'), 1);
+});
+
 test('a concurrent retry that wins first is reconciled, not duplicated', async () => {
   let winner;
   beforeBatch = async () => { beforeBatch = null; winner = await journey.createNeed(db, STAFF, 'cg1', need()); };
@@ -286,6 +299,29 @@ test('the Reviewed button stamps completion only when the journey is on', async 
   assert.equal(row.completed_by, STAFF);
   assert.ok(row.completed_at);
   assert.equal(row.revision, 2);
+});
+
+test('with the journey on, Reviewed is guarded like close; with it off, behaviour is unchanged (ct-3b item 2)', async () => {
+  const resolve = (id, actor = STAFF) => post(`/api/staff/followup/${id}/resolve`, { status: 'done' }, { 'x-dev-actor': actor });
+  const row = (id) => ({ ...raw.prepare('SELECT status, completed_by, revision FROM followup WHERE id = ?').get(id) });
+  const audits = () => count("audit_log WHERE action = 'followup.resolve'");
+  const gone = await postStaff({ request: resolve(11, GONE_STAFF), env: env() });
+  assert.equal(gone.status, 403);
+  assert.equal((await gone.json()).error, 'staff_inactive');
+  assert.deepEqual(row(11), { status: 'open', completed_by: null, revision: 1 });
+  raw.exec("UPDATE caregiver SET status = 'archived' WHERE id = 'cg2'");
+  const archived = await postStaff({ request: resolve(21), env: env() });
+  assert.equal(archived.status, 409);
+  assert.equal((await archived.json()).error, 'caregiver_archived');
+  assert.deepEqual(row(21), { status: 'open', completed_by: null, revision: 1 });
+  assert.equal(audits(), 0);
+  const off = env({ CAREGIVER_JOURNEY: undefined });
+  assert.equal((await postStaff({ request: resolve(21), env: off })).status, 200, 'flag off keeps the existing behaviour');
+  assert.deepEqual(row(21), { status: 'done', completed_by: null, revision: 1 });
+  assert.equal((await postStaff({ request: resolve(11), env: env() })).status, 200);
+  assert.deepEqual(row(11), { status: 'done', completed_by: STAFF, revision: 2 });
+  assert.equal((await postStaff({ request: resolve(11), env: env() })).status, 409);
+  assert.equal(audits(), 2);
 });
 
 test('without candidate 0024 the journey fails closed with one fixed code', async () => {

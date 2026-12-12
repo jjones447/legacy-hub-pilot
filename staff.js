@@ -1320,6 +1320,9 @@ async function submitJourneyForm(form, action, submitter) {
   const section = document.getElementById('caregiverJourney');
   const caregiverId = section?.dataset.caregiverId;
   if (!caregiverId) return;
+  // A save belongs to the caregiver selection it started in: if Staff open another record before
+  // it answers, its result (reload or error) is dropped rather than drawn into the new record.
+  const epoch = caregiverDetailEpoch;
   const values = Object.fromEntries(new FormData(form).entries());
   const revision = Number(form.dataset.revision);
   let url;
@@ -1349,9 +1352,11 @@ async function submitJourneyForm(form, action, submitter) {
   } catch {
     data = { error: 'network' };
   }
+  if (epoch !== caregiverDetailEpoch) return;
   buttons.forEach((b) => { b.disabled = false; });
   if (data.ok || data.error === 'stale_revision' || data.error === 'no_change') {
-    await loadCaregiverJourney(caregiverId, caregiverDetailEpoch);
+    await loadCaregiverJourney(caregiverId, epoch);
+    if (epoch !== caregiverDetailEpoch) return;
   }
   if (!data.ok && data.error !== 'no_change') {
     const banner = document.querySelector('#caregiverJourney .journey-error');

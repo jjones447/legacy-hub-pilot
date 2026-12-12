@@ -34,7 +34,7 @@ function page(responses) {
   const calls = [];
   w.fetch = async (url, options = {}) => {
     calls.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
-    const [status, body] = responses.shift();
+    const [status, body] = await responses.shift();
     return { ok: status < 400, status, json: async () => body };
   };
   w.eval(`${escape}
@@ -111,3 +111,21 @@ test('a retried need create reuses its request id', async () => {
   assert.equal(calls[2].body.request_id, calls[1].body.request_id);
   assert.deepEqual({ ...calls[2].body, request_id: undefined }, { request_id: undefined, need_type: 'respite', source: 'staff_phone', other_text: null });
 });
+
+for (const [name, answer] of [['succeeds', [200, { ok: true }]], ['is refused as stale', [409, { ok: false, error: 'stale_revision' }]]]) {
+  test(`a save that ${name} after Staff open another record is dropped (ct-3b r6310424222 item 1)`, async () => {
+    let finish;
+    const pending = new Promise((resolve) => { finish = resolve; });
+    const { w, section, calls } = page([[200, journeyData()], pending]);
+    await w.loadCaregiverJourney('cg1', 1);
+    const form = section.querySelector('[data-action="journey-task-plan"][data-task-id="11"]');
+    const saving = w.submitJourneyForm(form, 'journey-task-plan', null);
+    w.caregiverDetailEpoch = 2; // Staff opened another caregiver while the save was pending.
+    section.innerHTML = '<p id="nextRecord">Another caregiver</p>';
+    finish(answer);
+    await saving;
+    await wait();
+    assert.equal(calls.length, 2, 'no reload of the previous caregiver');
+    assert.equal(section.innerHTML, '<p id="nextRecord">Another caregiver</p>');
+  });
+}

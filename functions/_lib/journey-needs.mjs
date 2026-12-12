@@ -115,12 +115,18 @@ export async function createNeed(db, actorEmail, caregiverId, input) {
     return fail(400, input.need_type === 'other' ? 'Describe the other need.' : 'Only an "other" need takes a description.');
   }
   const key = `staff:${caregiverId}:${requestId}`;
+  // A retry gets only a minimal acknowledgement, and only inside the same boundary as a new
+  // create: current active Staff and a caregiver that is not archived (ct-3b r6310424222).
   const replay = async () => {
-    const row = await db.prepare(`SELECT ${NEED_COLUMNS} FROM caregiver_need WHERE create_key = ?`).bind(key).first();
+    const row = await db.prepare('SELECT id, caregiver_id, need_type, other_text, source FROM caregiver_need WHERE create_key = ?')
+      .bind(key).first();
     if (!row) return null;
+    if (!(await staffActive(db, actor))) return fail(403, 'staff_inactive');
+    const live = await db.prepare(`SELECT 1 AS ok WHERE ${LIVE_CAREGIVER}`).bind(caregiverId).first();
+    if (!live) return fail(404, 'caregiver not found');
     const same = row.caregiver_id === caregiverId && row.need_type === input.need_type
       && row.other_text === other.value && row.source === input.source;
-    return same ? { ok: true, status: 200, replayed: true, need: row } : fail(409, 'idempotency_conflict');
+    return same ? { ok: true, status: 200, replayed: true, need: { id: row.id } } : fail(409, 'idempotency_conflict');
   };
   const earlier = await replay();
   if (earlier) return earlier;
@@ -274,6 +280,24 @@ export async function closeTask(db, actorEmail, taskId, input) {
     return refusal(db, actor, 'followup', taskId, task.caregiver_id);
   }
   return { ok: true, status: 200, task: await db.prepare(`SELECT ${TASK_COLUMNS} FROM followup WHERE id = ?`).bind(taskId).first() };
+}
+
+// The queue's Reviewed button with the journey on (0024 applied): the same transaction guards
+// as closeTask (current active Staff, caregiver not archived), and it records completion.
+export function queueResolveStatement(db, actorEmail, taskId, targetStatus) {
+  const actor = normalizeEmail(actorEmail);
+  return db.prepare(`UPDATE followup SET status = ?, completed_at = datetime('now'), completed_by = ?, revision = revision + 1
+    WHERE id = ? AND status = 'open' AND source IS NOT ? AND ${ACTIVE_STAFF}
+      AND EXISTS (SELECT 1 FROM caregiver WHERE id = followup.caregiver_id AND status IS NOT 'archived')`)
+    .bind(targetStatus, actor, taskId, OWNER_TASK, actor);
+}
+
+// Why that guarded update changed nothing, for a task that is still open and not a portal task.
+export async function queueResolveRefusal(db, actorEmail, taskId) {
+  if (!(await staffActive(db, normalizeEmail(actorEmail)))) return fail(403, 'staff_inactive');
+  const live = await db.prepare(`SELECT 1 AS ok FROM followup f JOIN caregiver c ON c.id = f.caregiver_id
+    WHERE f.id = ? AND c.status IS NOT 'archived'`).bind(taskId).first();
+  return live ? null : fail(409, 'caregiver_archived');
 }
 
 // Missing candidate tables or columns (0024 not applied) fail closed with one fixed code,

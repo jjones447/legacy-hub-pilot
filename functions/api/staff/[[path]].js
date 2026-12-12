@@ -550,10 +550,7 @@ export async function onRequestPost({ request, env, data }) {
         // With the journey on (0024 applied), the queue's Reviewed button also records who
         // completed the task and when, and moves its revision so an open plan/close form is stale.
         journey.journeyEnabled(env)
-          ? env.LEGACY_DB.prepare(`
-            UPDATE followup SET status = ?, completed_at = datetime('now'), completed_by = ?, revision = revision + 1
-            WHERE id = ? AND status = 'open' AND source IS NOT 'portal_owner_support_request'
-          `).bind(targetStatus, getActor(request, env).trim().toLowerCase(), id)
+          ? journey.queueResolveStatement(env.LEGACY_DB, getActor(request, env), id, targetStatus)
           : env.LEGACY_DB.prepare(`
             UPDATE followup SET status = ?
             WHERE id = ? AND status = 'open' AND source IS NOT 'portal_owner_support_request'
@@ -568,6 +565,10 @@ export async function onRequestPost({ request, env, data }) {
         if (!row) return json({ ok: false, error: 'followup not found' }, 404);
         if (row.source === 'portal_owner_support_request') {
           return json({ ok: false, error: 'use_support_status' }, 409);
+        }
+        if (row.status === 'open' && journey.journeyEnabled(env)) {
+          const refused = await journey.queueResolveRefusal(env.LEGACY_DB, getActor(request, env), id);
+          if (refused) return json({ ok: false, error: refused.error }, refused.status);
         }
         return json({ ok: false, error: `cannot resolve from status ${row.status}` }, 409);
       }

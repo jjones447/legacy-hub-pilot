@@ -15,7 +15,8 @@ access table c7543422085). Staff-only. Nothing changes until both gates below ar
   - `POST /api/staff/need/:id/state` `{ state, reason?, revision }`
   - `POST /api/staff/followup/:id/plan` `{ assignee | null, need_id | null, revision }`
   - `POST /api/staff/followup/:id/close` `{ status: done | dismissed, reason?, revision }`
-- With the flag on, the queue's existing **Reviewed** button also records who completed the task and when.
+- With the flag on, the queue's existing **Reviewed** button also records who completed the task and when, under the
+  same guards as Done (active Staff, caregiver not archived). With the flag off it is unchanged.
 
 ## Rules the code enforces
 
