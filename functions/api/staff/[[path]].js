@@ -110,7 +110,7 @@ export async function onRequestGet({ request, env, data }) {
     if (subRoute === 'caregiver' && pathSegments.length === 5 && pathSegments[4] === 'journey') {
       // GET /api/staff/caregiver/:id/journey — needs with history, task planning fields, assignable Staff
       if (!journey.journeyEnabled(env)) return journeyOff();
-      return journeyResult(() => journey.readJourney(env.LEGACY_DB, pathSegments[3]));
+      return journeyResult(() => journey.readJourney(env.LEGACY_DB, getActor(request, env), pathSegments[3]));
     }
 
     if (subRoute === 'caregiver') {

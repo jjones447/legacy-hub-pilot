@@ -206,14 +206,43 @@ test('closing records who and when; dismissed needs a reason; portal tasks keep 
 test('the journey read shows needs with history, task planning fields and only active Staff', async () => {
   const { need: created } = await journey.createNeed(db, STAFF, 'cg1', need());
   await journey.setNeedState(db, STAFF, created.id, { state: 'in_progress', revision: 1 });
-  const read = await journey.readJourney(db, 'cg1');
+  const read = await journey.readJourney(db, STAFF, 'cg1');
   assert.equal(read.needs.length, 1);
   assert.deepEqual(read.needs[0].history.map((h) => h.state), ['open', 'in_progress']);
   assert.deepEqual(read.tasks.map((t) => t.id), [12, 11]); // open first, by due or created date, like the queue
   assert.ok(read.tasks.every((t) => !('detail' in t)));
   assert.deepEqual(read.assignable_staff.map((s) => s.email), [STAFF, OTHER_STAFF]);
-  assert.equal((await journey.readJourney(db, 'nobody')).status, 404);
-  assert.deepEqual((await journey.readJourney(db, 'cg2')).needs, []);
+  assert.equal((await journey.readJourney(db, STAFF, 'nobody')).status, 404);
+  assert.deepEqual((await journey.readJourney(db, STAFF, 'cg2')).needs, []);
+});
+
+test('each journey open writes one content-free journey.view audit row (SEC2 Q4)', async () => {
+  await journey.createNeed(db, STAFF, 'cg1', need({ need_type: 'other', other_text: 'Fictional private detail', request_id: 'req_view_0001' }));
+  await journey.readJourney(db, 'Staff.Two@example.invalid', 'cg1');
+  const views = raw.prepare("SELECT actor, entity, entity_id, before_json, after_json, at FROM audit_log WHERE action = 'journey.view'").all();
+  assert.equal(views.length, 1);
+  assert.deepEqual({ ...views[0], at: undefined }, { actor: OTHER_STAFF, entity: 'caregiver', entity_id: 'cg1', before_json: null, after_json: null, at: undefined });
+  assert.ok(views[0].at);
+  await journey.readJourney(db, STAFF, 'nobody');
+  assert.equal(count("audit_log WHERE action = 'journey.view'"), 1, 'an unknown caregiver is not logged as viewed');
+});
+
+test('if the view audit cannot be written, no journey content is returned', async () => {
+  await journey.createNeed(db, STAFF, 'cg1', need());
+  raw.exec("CREATE TRIGGER synthetic_view_audit_failure BEFORE INSERT ON audit_log WHEN NEW.action = 'journey.view' BEGIN SELECT RAISE(ABORT, 'synthetic audit failure'); END;");
+  await assert.rejects(journey.readJourney(db, STAFF, 'cg1'), /synthetic audit failure/);
+  const response = await getStaff({ request: new Request('http://localhost/api/staff/caregiver/cg1/journey', { headers: { 'x-dev-actor': STAFF } }), env: env() });
+  assert.equal(response.status, 500);
+  assert.doesNotMatch(await response.text(), /respite/);
+});
+
+test('an archived caregiver\'s journey is hidden, not shown read-only, and the open is still logged', async () => {
+  await journey.createNeed(db, STAFF, 'cg1', need());
+  raw.exec("UPDATE caregiver SET status = 'archived' WHERE id = 'cg1'");
+  const read = await journey.readJourney(db, STAFF, 'cg1');
+  assert.deepEqual({ ...read }, { ok: true, status: 200, archived: true, needs: [], tasks: [], assignable_staff: [] });
+  assert.equal(count('caregiver_need'), 1, 'the records are kept');
+  assert.equal(count("audit_log WHERE action = 'journey.view'"), 1);
 });
 
 // Routes: flag, same-origin JSON and fail-closed schema.

@@ -1250,11 +1250,14 @@ function journeyNeedName(need) {
 }
 
 function renderCaregiverJourney(data) {
-  const readOnly = data.archived;
+  if (data.archived) {
+    return `<h3 id="caregiverJourneyHeading">Support needs and next steps</h3>
+      <p class="small muted">This caregiver is archived, so their support journey is hidden. The records are kept.</p>`;
+  }
   const needs = data.needs.map((need) => {
     const history = need.history.map((h) => `<li><span class="small">${escapeHtml(formatContactTime(h.at))}</span>
       ${escapeHtml(JOURNEY_STATE_LABELS[h.state] || h.state)} · ${escapeHtml(h.actor)}${h.reason ? ` — ${escapeHtml(h.reason)}` : ''}</li>`).join('');
-    const form = readOnly ? '' : `<form data-action="journey-need-state" data-need-id="${escapeHtml(need.id)}" data-revision="${escapeHtml(need.revision)}" class="form-row-compact mt-4">
+    const form = `<form data-action="journey-need-state" data-need-id="${escapeHtml(need.id)}" data-revision="${escapeHtml(need.revision)}" class="form-row-compact mt-4">
         <label class="form-label-small">Change to
           <select name="state" class="form-input-compact">${journeyOptions(JOURNEY_STATE_LABELS, '', [need.state])}</select></label>
         <label class="form-label-small">Reason (needed for met, closed or reopened)
@@ -1281,7 +1284,6 @@ function renderCaregiverJourney(data) {
       const by = t.completed_by ? `${escapeHtml(t.completed_by)}, ${escapeHtml(formatContactTime(t.completed_at))}` : 'completion not recorded';
       return `<div class="note-row">${head}<div class="small muted">${t.status === 'dismissed' ? 'Dismissed' : 'Done'}: ${by}${t.disposition_reason ? ` — ${escapeHtml(t.disposition_reason)}` : ''}</div></div>`;
     }
-    if (readOnly) return `<div class="note-row">${head}</div>`;
     const portalTask = t.source === 'portal_owner_support_request';
     return `<div class="note-row" data-task-id="${escapeHtml(t.id)}">${head}
       <form data-action="journey-task-plan" data-task-id="${escapeHtml(t.id)}" data-revision="${escapeHtml(t.revision)}" class="form-row-compact mt-4">
@@ -1296,7 +1298,7 @@ function renderCaregiverJourney(data) {
       </form>`}</div>`;
   }).join('') || '<p class="small muted">No follow-up tasks.</p>';
 
-  const add = readOnly ? '<p class="small muted">This caregiver is archived; the journey is read-only.</p>' : `<details class="mt-8">
+  const add = `<details class="mt-8">
       <summary class="cursor-pointer note-section-summary"><strong>Add a need</strong></summary>
       <form data-action="journey-need-create" class="record-form-panel">
         <div class="form-row-compact">

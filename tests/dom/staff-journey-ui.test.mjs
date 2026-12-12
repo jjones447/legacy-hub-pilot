@@ -71,11 +71,11 @@ test('needs, history and next steps render escaped, with per-row revisions', asy
   assert.deepEqual(sources, ['staff_phone', 'staff_in_person', 'staff_other']);
 });
 
-test('an archived caregiver is read-only', async () => {
-  const { w, section } = page([[200, journeyData({ archived: true })]]);
+test('an archived caregiver\'s journey is hidden', async () => {
+  const { w, section } = page([[200, { ok: true, archived: true, needs: [], tasks: [], assignable_staff: [] }]]);
   await w.loadCaregiverJourney('cg1', 1);
   assert.equal(section.querySelectorAll('form').length, 0);
-  assert.match(section.textContent, /archived; the journey is read-only/);
+  assert.match(section.textContent, /archived, so their support journey is hidden/);
 });
 
 test('a plan save sends the shown revision and explicit Unassigned, then reloads', async () => {

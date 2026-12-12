@@ -19,6 +19,9 @@ access table c7543422085). Staff-only. Nothing changes until both gates below ar
 
 ## Rules the code enforces
 
+- Every Staff open of the section writes a content-free `journey.view` audit row (actor, caregiver, time); if
+  it can't be written, nothing is shown (SEC2 c7642746247 Q4). An archived caregiver's journey is hidden, not
+  shown read-only; the records are kept.
 - The actor is the verified Staff identity, rechecked as an **active** `staff_member` inside every write; a
   deactivated member or a service token writes nothing. Archived caregivers are read-only.
 - Each write is one D1 batch: the change, its history row and its audit row commit together or not at all.

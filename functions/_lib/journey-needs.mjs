@@ -63,9 +63,20 @@ const TASK_COLUMNS = `id, caregiver_id, kind, due, status, source, need_id, assi
 
 // GET /api/staff/caregiver/:id/journey. Followup detail text is not repeated here: the caregiver
 // record already shows it, and the journey view needs only the task's planning fields.
-export async function readJourney(db, caregiverId) {
+// Every open that returns the section writes one content-free journey.view audit row (actor,
+// caregiver, time; SEC2 c7642746247 Q4) after the reads and before the response: if that row
+// cannot be written, nothing is shown, and a read that fails (no 0024) logs nothing.
+// An archived caregiver's journey is hidden, not shown read-only: the records are kept, but no
+// need, history or task planning field is returned.
+export async function readJourney(db, actorEmail, caregiverId) {
   const caregiver = await db.prepare('SELECT id, status FROM caregiver WHERE id = ?').bind(caregiverId).first();
   if (!caregiver) return fail(404, 'caregiver not found');
+  const viewed = () => db.prepare(`INSERT INTO audit_log (actor, action, entity, entity_id, before_json, after_json)
+    VALUES (?, 'journey.view', 'caregiver', ?, NULL, NULL)`).bind(normalizeEmail(actorEmail), caregiverId).run();
+  if (caregiver.status === 'archived') {
+    await viewed();
+    return { ok: true, status: 200, archived: true, needs: [], tasks: [], assignable_staff: [] };
+  }
   const { results: needs } = await db.prepare(`SELECT ${NEED_COLUMNS} FROM caregiver_need
     WHERE caregiver_id = ? ORDER BY state IN ('met', 'closed_by_choice'), created_at, id`).bind(caregiverId).all();
   const { results: events } = await db.prepare(`SELECT e.need_id, e.revision, e.state, e.actor, e.reason, e.at
@@ -75,6 +86,7 @@ export async function readJourney(db, caregiverId) {
     WHERE caregiver_id = ? ORDER BY status <> 'open', COALESCE(due, created_at), id`).bind(caregiverId).all();
   const { results: staff } = await db.prepare(`SELECT email, display_name FROM staff_member
     WHERE status = 'active' ORDER BY COALESCE(display_name, email) COLLATE NOCASE`).all();
+  await viewed();
   const history = new Map();
   for (const event of events) {
     if (!history.has(event.need_id)) history.set(event.need_id, []);
@@ -83,7 +95,7 @@ export async function readJourney(db, caregiverId) {
   return {
     ok: true,
     status: 200,
-    archived: caregiver.status === 'archived',
+    archived: false,
     needs: needs.map((need) => ({ ...need, history: history.get(need.id) || [] })),
     tasks,
     assignable_staff: staff,
