@@ -85,6 +85,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'profile-hosted-boundary.test.mjs',
   'profile-hosted-faults.test.mjs',
   'caregiver-profile-catalog.test.mjs',
+  'caregiver-journey-needs.test.mjs',
   'portal-dashboard-history.test.mjs',
   'portal-dashboard-redesign.test.mjs',
   'portal-hero-wording.test.mjs',

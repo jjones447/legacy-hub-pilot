@@ -12,12 +12,58 @@ import { staffSeries, caregiversWithCheckins } from '../../_lib/wellness.js';
 import { _resetContentCache } from '../../_content.mjs';
 import { listSubscribers, subscribedForExport, subscribersCsv } from '../../_lib/newsletter.mjs';
 import { staffCaregiverProfile, staffProfileSummary } from '../../_lib/caregiver-profile-staff.js';
+import * as journey from '../../_lib/journey-needs.mjs';
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
     status,
     headers: { 'content-type': 'application/json' },
   });
+}
+
+// Caregiver journey increment 1 (#158). 404 unless CAREGIVER_JOURNEY is '1'. Writes are
+// same-origin JSON only, bounded to 4 KB; the actor always comes from the verified request.
+const JOURNEY_BODY_MAX = 4096;
+
+function journeyOff() {
+  return json({ ok: false, error: 'not found' }, 404);
+}
+
+async function journeyBody(request, url) {
+  if (request.headers.get('Origin') !== url.origin ||
+      ![null, 'same-origin'].includes(request.headers.get('Sec-Fetch-Site'))) {
+    return { response: json({ ok: false, error: 'Refresh the staff page and try again.' }, 403) };
+  }
+  if ((request.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return { response: json({ ok: false, error: 'Use a JSON request.' }, 415) };
+  }
+  const text = await request.text();
+  if (new TextEncoder().encode(text).byteLength > JOURNEY_BODY_MAX) {
+    return { response: json({ ok: false, error: 'The request is too large.' }, 413) };
+  }
+  try {
+    const body = JSON.parse(text);
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('not an object');
+    return { body };
+  } catch {
+    return { response: json({ ok: false, error: 'Send a valid JSON object.' }, 400) };
+  }
+}
+
+async function journeyResult(work) {
+  try {
+    const { status, ...rest } = await work();
+    return json(rest, status);
+  } catch (error) {
+    if (journey.isJourneySchemaMissing(error)) return json({ ok: false, error: 'journey_unavailable' }, 503);
+    console.error('journey handler error:', error instanceof Error ? error.name : typeof error);
+    return json({ ok: false, error: 'internal_error' }, 500);
+  }
+}
+
+function positiveId(segment) {
+  const id = Number(segment);
+  return /^\d+$/.test(segment) && Number.isSafeInteger(id) && id >= 1 ? id : null;
 }
 
 export async function onRequestGet({ request, env, data }) {
@@ -59,6 +105,12 @@ export async function onRequestGet({ request, env, data }) {
       `).all();
 
       return json({ ok: true, queue: results });
+    }
+
+    if (subRoute === 'caregiver' && pathSegments.length === 5 && pathSegments[4] === 'journey') {
+      // GET /api/staff/caregiver/:id/journey — needs with history, task planning fields, assignable Staff
+      if (!journey.journeyEnabled(env)) return journeyOff();
+      return journeyResult(() => journey.readJourney(env.LEGACY_DB, getActor(request, env), pathSegments[3]));
     }
 
     if (subRoute === 'caregiver') {
@@ -457,6 +509,24 @@ export async function onRequestPost({ request, env, data }) {
       return json({ ok: true, member: result.member }, result.status);
     }
 
+    // Journey writes (#158 increment 1).
+    if ((pathSegments.length === 5 && pathSegments[2] === 'caregiver' && pathSegments[4] === 'needs') ||
+        (pathSegments.length === 5 && pathSegments[2] === 'need' && pathSegments[4] === 'state') ||
+        (pathSegments.length === 5 && pathSegments[2] === 'followup' && ['plan', 'close'].includes(pathSegments[4]))) {
+      if (!journey.journeyEnabled(env)) return journeyOff();
+      const [, , kind, target, action] = pathSegments;
+      const id = kind === 'caregiver' ? target : positiveId(target);
+      if (!id) return json({ ok: false, error: `invalid ${kind} id` }, 400);
+      const { body, response } = await journeyBody(request, url);
+      if (response) return response;
+      const actor = getActor(request, env);
+      return journeyResult(() => {
+        if (kind === 'caregiver') return journey.createNeed(env.LEGACY_DB, actor, id, body);
+        if (kind === 'need') return journey.setNeedState(env.LEGACY_DB, actor, id, body);
+        return (action === 'plan' ? journey.planTask : journey.closeTask)(env.LEGACY_DB, actor, id, body);
+      });
+    }
+
     // 1. POST /api/staff/followup/:id/resolve
     if (pathSegments.length === 5 && pathSegments[2] === 'followup' && pathSegments[4] === 'resolve') {
       const id = Number(pathSegments[3]);
@@ -477,10 +547,14 @@ export async function onRequestPost({ request, env, data }) {
       }
 
       const [update] = await env.LEGACY_DB.batch([
-        env.LEGACY_DB.prepare(`
-          UPDATE followup SET status = ?
-          WHERE id = ? AND status = 'open' AND source IS NOT 'portal_owner_support_request'
-        `).bind(targetStatus, id),
+        // With the journey on (0024 applied), the queue's Reviewed button also records who
+        // completed the task and when, and moves its revision so an open plan/close form is stale.
+        journey.journeyEnabled(env)
+          ? journey.queueResolveStatement(env.LEGACY_DB, getActor(request, env), id, targetStatus)
+          : env.LEGACY_DB.prepare(`
+            UPDATE followup SET status = ?
+            WHERE id = ? AND status = 'open' AND source IS NOT 'portal_owner_support_request'
+          `).bind(targetStatus, id),
         env.LEGACY_DB.prepare(`
           INSERT INTO audit_log (actor, action, entity, entity_id, before_json, after_json)
           SELECT ?, 'followup.resolve', 'followup', ?, ?, ? WHERE changes() = 1
@@ -491,6 +565,10 @@ export async function onRequestPost({ request, env, data }) {
         if (!row) return json({ ok: false, error: 'followup not found' }, 404);
         if (row.source === 'portal_owner_support_request') {
           return json({ ok: false, error: 'use_support_status' }, 409);
+        }
+        if (row.status === 'open' && journey.journeyEnabled(env)) {
+          const refused = await journey.queueResolveRefusal(env.LEGACY_DB, getActor(request, env), id);
+          if (refused) return json({ ok: false, error: refused.error }, refused.status);
         }
         return json({ ok: false, error: `cannot resolve from status ${row.status}` }, 409);
       }
