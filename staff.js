@@ -1033,6 +1033,8 @@ async function viewCaregiver(id) {
         <div class="mt-8">${grantsHtml}</div>
       </div>
 
+      <section id="caregiverJourney" class="mt-16" aria-labelledby="caregiverJourneyHeading" hidden></section>
+
       <details class="mt-16" open>
         <summary class="cursor-pointer note-section-summary"><strong>📜 Contact History</strong> (${data.contact_history ? data.contact_history.length : 0})</summary>
         ${contactHistoryHtml}
@@ -1170,6 +1172,7 @@ async function viewCaregiver(id) {
       </details>
     `;
     if (typeof staffProfileViews !== 'undefined' && staffProfileViews) staffProfileViews.selectCaregiver(id);
+    loadCaregiverJourney(id, epoch);
     const heading = document.getElementById('caregiverDetailHeading');
     heading?.focus();
   } catch (e) {
@@ -1189,6 +1192,172 @@ function eventsCountText(events) {
   }
   const parts = ['published', 'draft', 'archived'].filter(state => byState[state]).map(state => `${byState[state]} ${state}`);
   return parts.length ? `(${total}: ${parts.join(', ')})` : `(${total})`;
+}
+
+// Caregiver journey, increment 1 (legacy-caregiver-hub#158): needs with provenance and task next
+// steps. The section stays hidden when the site has CAREGIVER_JOURNEY off (404). Every save sends
+// the revision it was shown; a stale save is refused and the section reloads.
+const JOURNEY_NEED_LABELS = {
+  respite: 'Respite / time away', dementia_behaviors: 'Dementia-related behaviors',
+  stress_emotional: 'Stress / emotional support', education_practical: 'Education / practical guidance',
+  wellness: 'Wellness', social_support_groups: 'Social / support groups', other: 'Other',
+};
+const JOURNEY_STATE_LABELS = { open: 'Open', in_progress: 'In progress', met: 'Met', closed_by_choice: 'Closed by choice' };
+const JOURNEY_SOURCE_LABELS = {
+  caregiver_portal: 'caregiver (portal)', staff_phone: 'Staff, by phone', staff_in_person: 'Staff, in person',
+  staff_other: 'Staff, other', intake_import: 'imported, unconfirmed',
+};
+const JOURNEY_ERRORS = {
+  stale_revision: 'Someone else saved this first. The section has been reloaded; check it and try again.',
+  need_already_open: 'This caregiver already has an open need of that type.',
+  staff_inactive: 'Your staff access is not active.',
+  assignee_not_active: 'That staff member is no longer active.',
+  caregiver_archived: 'This caregiver is archived, so their journey cannot change.',
+  use_support_status: 'Update this portal request from its support request status instead.',
+  journey_unavailable: 'Journey tracking is not set up on this site yet.',
+};
+
+async function loadCaregiverJourney(caregiverId, epoch) {
+  const section = document.getElementById('caregiverJourney');
+  if (!section) return;
+  let res;
+  let data;
+  try {
+    res = await fetch(`/api/staff/caregiver/${encodeURIComponent(caregiverId)}/journey`);
+    data = await res.json().catch(() => ({}));
+  } catch {
+    data = {};
+  }
+  if (epoch !== caregiverDetailEpoch) return;
+  if (res && res.status === 404 && data.error === 'not found') { section.hidden = true; return; }
+  section.hidden = false;
+  if (!res || !res.ok || !data.ok) {
+    section.innerHTML = `<h3 id="caregiverJourneyHeading">Support needs and next steps</h3>
+      <p role="alert" class="small muted">${escapeHtml(JOURNEY_ERRORS[data.error] || 'Could not load the support journey.')}</p>`;
+    return;
+  }
+  section.dataset.caregiverId = caregiverId;
+  section.innerHTML = renderCaregiverJourney(data);
+}
+
+function journeyOptions(labels, selected, skip = []) {
+  return Object.entries(labels).filter(([value]) => !skip.includes(value))
+    .map(([value, label]) => `<option value="${escapeHtml(value)}"${value === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('');
+}
+
+function journeyNeedName(need) {
+  return need.need_type === 'other' ? `Other: ${need.other_text || ''}` : (JOURNEY_NEED_LABELS[need.need_type] || need.need_type);
+}
+
+function renderCaregiverJourney(data) {
+  const readOnly = data.archived;
+  const needs = data.needs.map((need) => {
+    const history = need.history.map((h) => `<li><span class="small">${escapeHtml(formatContactTime(h.at))}</span>
+      ${escapeHtml(JOURNEY_STATE_LABELS[h.state] || h.state)} · ${escapeHtml(h.actor)}${h.reason ? ` — ${escapeHtml(h.reason)}` : ''}</li>`).join('');
+    const form = readOnly ? '' : `<form data-action="journey-need-state" data-need-id="${escapeHtml(need.id)}" data-revision="${escapeHtml(need.revision)}" class="form-row-compact mt-4">
+        <label class="form-label-small">Change to
+          <select name="state" class="form-input-compact">${journeyOptions(JOURNEY_STATE_LABELS, '', [need.state])}</select></label>
+        <label class="form-label-small">Reason (needed for met, closed or reopened)
+          <input type="text" name="reason" maxlength="500" class="form-input-compact"></label>
+        <button type="submit" class="btn btn-sm btn-outline">Save</button>
+      </form>`;
+    return `<div class="note-row" data-need-id="${escapeHtml(need.id)}">
+      <div><strong>${escapeHtml(journeyNeedName(need))}</strong>
+        <span class="badge ${need.state === 'open' || need.state === 'in_progress' ? 'badge-amber' : 'badge-outline'}">${escapeHtml(JOURNEY_STATE_LABELS[need.state] || need.state)}</span>
+        <span class="small muted">from ${escapeHtml(JOURNEY_SOURCE_LABELS[need.source] || need.source)}${need.confirmed ? '' : ' (not confirmed)'}</span>
+        ${need.met_reason ? `<div class="small">How it was met: ${escapeHtml(need.met_reason)}</div>` : ''}
+        <details><summary class="small">History (${need.history.length})</summary><ul class="small">${history}</ul></details>
+        ${form}</div></div>`;
+  }).join('') || '<p class="small muted">No needs recorded yet.</p>';
+
+  const staffOptions = (selected) => `<option value=""${selected ? '' : ' selected'}>Unassigned</option>` + data.assignable_staff
+    .map((s) => `<option value="${escapeHtml(s.email)}"${s.email === selected ? ' selected' : ''}>${escapeHtml(s.display_name || s.email)}</option>`).join('');
+  const needOptions = (selected) => '<option value="">No linked need</option>' + data.needs
+    .map((n) => `<option value="${escapeHtml(n.id)}"${n.id === selected ? ' selected' : ''}>${escapeHtml(journeyNeedName(n))}</option>`).join('');
+  const tasks = data.tasks.map((t) => {
+    const head = `<strong>${escapeHtml(t.kind)}</strong> <span class="badge ${t.status === 'open' ? 'badge-amber' : 'badge-outline'}">${escapeHtml(t.status)}</span>
+      <span class="small muted">due ${escapeHtml(t.due || 'not set')}</span>`;
+    if (t.status !== 'open') {
+      const by = t.completed_by ? `${escapeHtml(t.completed_by)}, ${escapeHtml(formatContactTime(t.completed_at))}` : 'completion not recorded';
+      return `<div class="note-row">${head}<div class="small muted">${t.status === 'dismissed' ? 'Dismissed' : 'Done'}: ${by}${t.disposition_reason ? ` — ${escapeHtml(t.disposition_reason)}` : ''}</div></div>`;
+    }
+    if (readOnly) return `<div class="note-row">${head}</div>`;
+    const portalTask = t.source === 'portal_owner_support_request';
+    return `<div class="note-row" data-task-id="${escapeHtml(t.id)}">${head}
+      <form data-action="journey-task-plan" data-task-id="${escapeHtml(t.id)}" data-revision="${escapeHtml(t.revision)}" class="form-row-compact mt-4">
+        <label class="form-label-small">Assigned to <select name="assignee" class="form-input-compact">${staffOptions(t.assignee)}</select></label>
+        <label class="form-label-small">For need <select name="need_id" class="form-input-compact">${needOptions(t.need_id)}</select></label>
+        <button type="submit" class="btn btn-sm btn-outline">Save plan</button>
+      </form>
+      ${portalTask ? '<div class="small muted">Close this portal request from its support request status.</div>' : `<form data-action="journey-task-close" data-task-id="${escapeHtml(t.id)}" data-revision="${escapeHtml(t.revision)}" class="form-row-compact mt-4">
+        <label class="form-label-small">Reason (needed to dismiss) <input type="text" name="reason" maxlength="500" class="form-input-compact"></label>
+        <button type="submit" name="status" value="done" class="btn btn-sm btn-coral">Done</button>
+        <button type="submit" name="status" value="dismissed" class="btn btn-sm btn-outline">Dismiss</button>
+      </form>`}</div>`;
+  }).join('') || '<p class="small muted">No follow-up tasks.</p>';
+
+  const add = readOnly ? '<p class="small muted">This caregiver is archived; the journey is read-only.</p>' : `<details class="mt-8">
+      <summary class="cursor-pointer note-section-summary"><strong>Add a need</strong></summary>
+      <form data-action="journey-need-create" class="record-form-panel">
+        <div class="form-row-compact">
+          <label class="form-label-small">Need <select name="need_type" class="form-input-compact">${journeyOptions(JOURNEY_NEED_LABELS, 'respite')}</select></label>
+          <label class="form-label-small">Shared <select name="source" class="form-input-compact">${journeyOptions(JOURNEY_SOURCE_LABELS, 'staff_phone', ['caregiver_portal', 'intake_import'])}</select></label>
+        </div>
+        <label class="form-label-small">If other, describe it (200 characters at most)
+          <input type="text" name="other_text" maxlength="200" class="form-input-compact"></label>
+        <button type="submit" class="btn btn-sm btn-plum">Add need</button>
+      </form></details>`;
+
+  return `<h3 id="caregiverJourneyHeading">Support needs and next steps</h3>
+    <div class="journey-error alert-inline-banner form-error-banner d-none" role="alert"></div>
+    <div class="mt-8">${needs}</div>${add}
+    <h4 class="mt-14">Next steps</h4><div class="mt-8">${tasks}</div>`;
+}
+
+async function submitJourneyForm(form, action, submitter) {
+  const section = document.getElementById('caregiverJourney');
+  const caregiverId = section?.dataset.caregiverId;
+  if (!caregiverId) return;
+  const values = Object.fromEntries(new FormData(form).entries());
+  const revision = Number(form.dataset.revision);
+  let url;
+  let body;
+  if (action === 'journey-need-create') {
+    url = `/api/staff/caregiver/${encodeURIComponent(caregiverId)}/needs`;
+    body = { request_id: form.dataset.requestId || (form.dataset.requestId = `need_${crypto.randomUUID().replaceAll('-', '')}`),
+      need_type: values.need_type, source: values.source, other_text: values.other_text || null };
+  } else if (action === 'journey-need-state') {
+    url = `/api/staff/need/${encodeURIComponent(form.dataset.needId)}/state`;
+    body = { state: values.state, reason: values.reason || null, revision };
+  } else if (action === 'journey-task-plan') {
+    url = `/api/staff/followup/${encodeURIComponent(form.dataset.taskId)}/plan`;
+    body = { assignee: values.assignee || null, need_id: values.need_id ? Number(values.need_id) : null, revision };
+  } else if (action === 'journey-task-close') {
+    url = `/api/staff/followup/${encodeURIComponent(form.dataset.taskId)}/close`;
+    body = { status: submitter?.value === 'dismissed' ? 'dismissed' : 'done', reason: values.reason || null, revision };
+  } else {
+    return;
+  }
+  const buttons = form.querySelectorAll('button');
+  buttons.forEach((b) => { b.disabled = true; });
+  let data = {};
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    data = await res.json().catch(() => ({}));
+  } catch {
+    data = { error: 'network' };
+  }
+  buttons.forEach((b) => { b.disabled = false; });
+  if (data.ok || data.error === 'stale_revision' || data.error === 'no_change') {
+    await loadCaregiverJourney(caregiverId, caregiverDetailEpoch);
+  }
+  if (!data.ok && data.error !== 'no_change') {
+    const banner = document.querySelector('#caregiverJourney .journey-error');
+    if (banner) {
+      banner.textContent = JOURNEY_ERRORS[data.error] || data.error || 'Could not save. Try again.';
+      banner.classList.remove('d-none');
+    }
+  }
 }
 
 async function loadEvents() {
@@ -1901,6 +2070,9 @@ document.addEventListener('submit', function (e) {
   } else if (action === 'submit-add-contact') {
     e.preventDefault();
     submitAddContact(form);
+  } else if (action && action.startsWith('journey-')) {
+    e.preventDefault();
+    submitJourneyForm(form, action, e.submitter);
   } else if (action === 'submit-add-note') {
     e.preventDefault();
     submitAddNote(form);

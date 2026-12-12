@@ -1,0 +1,113 @@
+// Caregiver journey increment 1 (legacy-caregiver-hub#158): Staff page section. Local actual-HTML
+// DOM controls with synthetic data; no browser, layout, network or customer state.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+
+const html = readFileSync(new URL('../../staff.html', import.meta.url), 'utf8');
+const source = readFileSync(new URL('../../staff.js', import.meta.url), 'utf8');
+const block = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+const journey = block('// Caregiver journey, increment 1', 'async function loadEvents(');
+const escape = block('function escapeHtml(', '\n}\n') + '\n}\n';
+const wait = () => new Promise((resolve) => setTimeout(resolve, 0));
+const STAFF = 'staff.one@example.invalid';
+
+const journeyData = (extra = {}) => ({
+  ok: true,
+  archived: false,
+  needs: [{ id: 7, need_type: 'other', other_text: '<b>Fictional</b> need', state: 'open', source: 'staff_phone', confirmed: 1,
+    revision: 2, met_reason: null, history: [{ revision: 1, state: 'open', actor: STAFF, reason: null, at: '2026-12-12 09:00:00' }] }],
+  tasks: [
+    { id: 11, kind: 'support_request', due: '2026-12-20', status: 'open', source: 'site_form', need_id: null, assignee: null, revision: 3 },
+    { id: 12, kind: 'support_request', due: null, status: 'open', source: 'portal_owner_support_request', need_id: 7, assignee: STAFF, revision: 1 },
+    { id: 13, kind: 'call_back', due: null, status: 'dismissed', source: 'site_form', completed_by: STAFF, completed_at: '2026-12-12 10:00:00',
+      disposition_reason: 'Synthetic: declined', revision: 2 },
+  ],
+  assignable_staff: [{ email: STAFF, display_name: 'Staff One' }],
+  ...extra,
+});
+
+function page(responses) {
+  const dom = new JSDOM(html, { url: 'https://fixture.example.invalid/staff', runScripts: 'outside-only' });
+  const w = dom.window;
+  const calls = [];
+  w.fetch = async (url, options = {}) => {
+    calls.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
+    const [status, body] = responses.shift();
+    return { ok: status < 400, status, json: async () => body };
+  };
+  w.eval(`${escape}
+    var caregiverDetailEpoch = 1;
+    function formatContactTime(value) { return String(value || ''); }
+    ${journey}`);
+  const section = w.document.createElement('section');
+  section.id = 'caregiverJourney';
+  section.hidden = true;
+  w.document.body.append(section);
+  return { w, section, calls };
+}
+
+test('the section stays hidden when the site has the journey off', async () => {
+  const { w, section } = page([[404, { ok: false, error: 'not found' }]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  assert.equal(section.hidden, true);
+  assert.equal(section.innerHTML, '');
+});
+
+test('needs, history and next steps render escaped, with per-row revisions', async () => {
+  const { w, section } = page([[200, journeyData()]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  assert.equal(section.hidden, false);
+  assert.match(section.innerHTML, /Other: &lt;b&gt;Fictional&lt;\/b&gt; need/);
+  assert.equal(section.querySelector('b'), null);
+  assert.equal(section.querySelector('[data-action="journey-need-state"]').dataset.revision, '2');
+  const stateOptions = [...section.querySelectorAll('[data-action="journey-need-state"] option')].map((o) => o.value);
+  assert.deepEqual(stateOptions, ['in_progress', 'met', 'closed_by_choice']);
+  assert.equal(section.querySelector('[data-action="journey-task-plan"][data-task-id="11"]').dataset.revision, '3');
+  assert.equal(section.querySelector('[data-action="journey-task-close"][data-task-id="12"]'), null, 'portal tasks close from their own status');
+  assert.match(section.textContent, /Dismissed: staff\.one@example\.invalid.*Synthetic: declined/s);
+  const sources = [...section.querySelectorAll('[data-action="journey-need-create"] select[name="source"] option')].map((o) => o.value);
+  assert.deepEqual(sources, ['staff_phone', 'staff_in_person', 'staff_other']);
+});
+
+test('an archived caregiver is read-only', async () => {
+  const { w, section } = page([[200, journeyData({ archived: true })]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  assert.equal(section.querySelectorAll('form').length, 0);
+  assert.match(section.textContent, /archived; the journey is read-only/);
+});
+
+test('a plan save sends the shown revision and explicit Unassigned, then reloads', async () => {
+  const { w, section, calls } = page([[200, journeyData()], [200, { ok: true }], [200, journeyData()]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  const form = section.querySelector('[data-action="journey-task-plan"][data-task-id="11"]');
+  form.querySelector('select[name="need_id"]').value = '7';
+  await w.submitJourneyForm(form, 'journey-task-plan', null);
+  assert.deepEqual(calls[1], { url: '/api/staff/followup/11/plan', method: 'POST', body: { assignee: null, need_id: 7, revision: 3 } });
+  assert.equal(calls[2].url, '/api/staff/caregiver/cg1/journey');
+});
+
+test('a stale save reloads the section and says why', async () => {
+  const { w, section, calls } = page([[200, journeyData()], [409, { ok: false, error: 'stale_revision', revision: 4 }], [200, journeyData()]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  const form = section.querySelector('[data-action="journey-task-close"][data-task-id="11"]');
+  const dismiss = form.querySelector('button[value="dismissed"]');
+  form.querySelector('input[name="reason"]').value = 'Synthetic reason';
+  await w.submitJourneyForm(form, 'journey-task-close', dismiss);
+  await wait();
+  assert.deepEqual(calls[1].body, { status: 'dismissed', reason: 'Synthetic reason', revision: 3 });
+  assert.equal(calls.length, 3);
+  assert.match(section.querySelector('.journey-error').textContent, /Someone else saved this first/);
+});
+
+test('a retried need create reuses its request id', async () => {
+  const { w, section, calls } = page([[200, journeyData()], [500, { ok: false, error: 'internal_error' }], [201, { ok: true }], [200, journeyData()]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  const form = section.querySelector('[data-action="journey-need-create"]');
+  await w.submitJourneyForm(form, 'journey-need-create', null);
+  await w.submitJourneyForm(form, 'journey-need-create', null);
+  assert.match(calls[1].body.request_id, /^need_[0-9a-f]{32}$/);
+  assert.equal(calls[2].body.request_id, calls[1].body.request_id);
+  assert.deepEqual({ ...calls[2].body, request_id: undefined }, { request_id: undefined, need_type: 'respite', source: 'staff_phone', other_text: null });
+});
