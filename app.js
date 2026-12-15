@@ -673,6 +673,7 @@ function checkPortalSession() {
         window.portalSupportRefresh?.();
         window.portalRespiteRefresh?.();
         loadWellness();
+        if (typeof loadJourneyFeedback === 'function') loadJourneyFeedback();
         if (document.getElementById('portalSupportForm')) {
           loadPortalSupport();
         }
@@ -2152,6 +2153,9 @@ document.addEventListener('submit', function (e) {
   } else if (action === 'submit-unsubscribe') {
     e.preventDefault();
     submitUnsubscribe(e);
+  } else if (action === 'journey-feedback-submit') {
+    e.preventDefault();
+    submitJourneyFeedback(form);
   }
 });
 
@@ -2348,6 +2352,219 @@ async function submitWellness(button) {
     if (msg) msg.textContent = e.message;
     if (button) button.disabled = false;
   }
+}
+
+/* ---------- Portal: caregiver journey feedback (#158 increment 3, candidate schema 0026) ---------- */
+// The caregiver's own brief "how did it go?" answers for received support. Renders only
+// when the site has CAREGIVER_JOURNEY on and the caregiver has received services; the API
+// 404s otherwise and the card simply stays hidden.
+// Shanelle's approved need labels, identical to the staff journey list (ct-2 c7743298403).
+const PORTAL_FEEDBACK_NEED_LABELS = {
+  respite: 'Respite and time away',
+  dementia_behaviors: 'Dementia-related behaviors',
+  stress_emotional: 'Stress and emotional support',
+  education_practical: 'Education and practical guidance',
+  wellness: 'Wellness',
+  social_support_groups: 'Social and support groups',
+  other: 'Other resources'
+};
+
+function portalFeedbackStale(gen, key) {
+  return gen !== portalSessionGeneration || key !== portalActiveCaregiverKey;
+}
+
+async function loadJourneyFeedback() {
+  const card = document.getElementById('portalJourneyFeedbackCard');
+  if (!card) return;
+  card.hidden = true;
+  const gen = portalSessionGeneration;
+  const key = portalActiveCaregiverKey;
+  try {
+    const res = await fetch('/api/portal/journey-feedback', { credentials: 'same-origin' });
+    const data = await res.json().catch(function () { return {}; });
+    if (portalFeedbackStale(gen, key)) return;
+    if (!res.ok || !data.ok || !Array.isArray(data.services) || data.services.length === 0) return;
+    renderJourneyFeedback(data);
+    card.hidden = false;
+  } catch (e) {
+    /* an unavailable read simply keeps the card hidden */
+  }
+}
+
+function portalFeedbackLabel(text) {
+  const label = document.createElement('label');
+  label.className = 'form-label-small';
+  label.appendChild(document.createTextNode(text + ' '));
+  return label;
+}
+
+function portalFeedbackSelect(name, options, selected) {
+  const select = document.createElement('select');
+  select.name = name;
+  select.className = 'form-input-compact';
+  options.forEach(function (opt) {
+    const option = document.createElement('option');
+    option.value = opt.value;
+    option.textContent = opt.label;
+    if (opt.value === selected) option.selected = true;
+    select.appendChild(option);
+  });
+  return select;
+}
+
+function portalFeedbackForm(service, fb, questions, scale) {
+  const form = document.createElement('form');
+  form.className = 'record-form-panel mt-8';
+  form.setAttribute('data-action', 'journey-feedback-submit');
+  form.dataset.serviceKind = service.kind;
+  form.dataset.serviceId = String(service.id);
+  if (fb) {
+    form.dataset.feedbackId = String(fb.id);
+    form.dataset.revision = String(fb.revision || 1);
+  }
+
+  // No status select: the whole card is optional, and each scale's "Prefer not to answer"
+  // is the single way to decline a question (ct-2 c7743298403 item 4). Submitting always
+  // records status 'answered' with whatever was picked; skipped questions stay null.
+  const scaleOptions = [{ value: '', label: 'Choose…' }].concat(
+    Object.keys(scale).map(function (key) { return { value: key, label: scale[key] }; }));
+  questions.forEach(function (q) {
+    const select = portalFeedbackSelect(q.key, scaleOptions, fb ? fb[q.key] : '');
+    const label = portalFeedbackLabel(q.prompt);
+    label.appendChild(select);
+    form.appendChild(label);
+  });
+
+  const commentLabel = portalFeedbackLabel('Anything else? (optional — please don\'t include medical details or other people\'s names)');
+  const comment = document.createElement('input');
+  comment.type = 'text';
+  comment.name = 'comment';
+  comment.maxLength = 500;
+  comment.className = 'form-input-compact';
+  if (fb && fb.comment) comment.value = fb.comment;
+  commentLabel.appendChild(comment);
+  form.appendChild(commentLabel);
+
+  const needOptions = [{ value: '', label: 'No next step' }].concat(
+    Object.keys(PORTAL_FEEDBACK_NEED_LABELS).map(function (key) {
+      return { value: key, label: PORTAL_FEEDBACK_NEED_LABELS[key] };
+    }));
+  const needLabel = portalFeedbackLabel('Would another kind of support help next? (optional)');
+  needLabel.appendChild(portalFeedbackSelect('next_need_type', needOptions, fb ? fb.next_need_type : ''));
+  form.appendChild(needLabel);
+
+  const submit = document.createElement('button');
+  submit.type = 'submit';
+  submit.className = 'btn btn-plum btn-sm mt-8';
+  submit.textContent = fb ? 'Update my answer' : 'Save my answer';
+  form.appendChild(submit);
+  return form;
+}
+
+function renderJourneyFeedback(data) {
+  const list = document.getElementById('portalJourneyFeedbackList');
+  const msg = document.getElementById('portalJourneyFeedbackMsg');
+  if (!list) return;
+  list.textContent = '';
+  const questions = Array.isArray(data.questions) ? data.questions : [];
+  const scale = data.scale && typeof data.scale === 'object' ? data.scale : {};
+  (data.services || []).forEach(function (service) {
+    const wrap = document.createElement('div');
+    wrap.className = 'portal-feedback-service mt-16';
+    const head = document.createElement('p');
+    head.className = 'small m-0';
+    const strong = document.createElement('strong');
+    strong.textContent = service.label || 'Legacy support';
+    head.appendChild(strong);
+    if (service.at) head.appendChild(document.createTextNode(' · ' + String(service.at).slice(0, 10)));
+    wrap.appendChild(head);
+    const fb = service.feedback || null;
+    if (fb && fb.status === 'answered') {
+      questions.forEach(function (q) {
+        const line = document.createElement('p');
+        line.className = 'small muted m-0';
+        line.textContent = q.prompt + ' — ' + (scale[fb[q.key]] || fb[q.key] || '—');
+        wrap.appendChild(line);
+      });
+      if (fb.comment) {
+        const line = document.createElement('p');
+        line.className = 'small muted m-0';
+        line.textContent = 'Your note: ' + fb.comment;
+        wrap.appendChild(line);
+      }
+    } else if (fb && fb.status === 'declined') {
+      const line = document.createElement('p');
+      line.className = 'small muted m-0';
+      line.textContent = 'You chose not to answer for this one — that\'s completely fine.';
+      wrap.appendChild(line);
+    }
+    const details = document.createElement('details');
+    details.className = 'mt-8';
+    const summary = document.createElement('summary');
+    summary.className = 'cursor-pointer small';
+    summary.textContent = fb ? 'Update my answer' : 'How did it go? (optional)';
+    details.appendChild(summary);
+    details.appendChild(portalFeedbackForm(service, fb, questions, scale));
+    wrap.appendChild(details);
+    list.appendChild(wrap);
+  });
+  if (msg) msg.textContent = '';
+}
+
+async function submitJourneyFeedback(form) {
+  const msg = document.getElementById('portalJourneyFeedbackMsg');
+  const value = function (name) {
+    const el = form.elements[name];
+    return el ? String(el.value || '') : '';
+  };
+  const body = {
+    status: 'answered',
+    helped: value('helped') ? value('helped') : null,
+    equipped: value('equipped') ? value('equipped') : null,
+    supported: null,
+    comment: value('comment') || null,
+    next_need_type: value('next_need_type') || null
+  };
+  const feedbackId = form.dataset.feedbackId;
+  if (feedbackId) {
+    body.feedback_id = Number(feedbackId);
+    body.revision = Number(form.dataset.revision || 1);
+  } else {
+    body.service_kind = form.dataset.serviceKind;
+    body.service_id = Number(form.dataset.serviceId);
+    body.request_id = form.dataset.requestId
+      || (form.dataset.requestId = 'fb_' + ((crypto.randomUUID && crypto.randomUUID()) || String(Date.now()) + '-' + Math.random().toString(16).slice(2)).replaceAll('-', ''));
+  }
+  const url = feedbackId ? '/api/portal/journey-feedback-revise' : '/api/portal/journey-feedback';
+  const buttons = form.querySelectorAll('button');
+  buttons.forEach(function (b) { b.disabled = true; });
+  let data = {};
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    data = await res.json().catch(function () { return {}; });
+    if (!res.ok || !data.ok) throw new Error(data.error || 'save_failed');
+  } catch (e) {
+    data = data && data.error ? data : { error: 'network' };
+  }
+  buttons.forEach(function (b) { b.disabled = false; });
+  if (data.ok) {
+    if (msg) msg.textContent = 'Thank you — your answer is saved.';
+    await loadJourneyFeedback();
+    return;
+  }
+  const errors = {
+    stale_revision: 'This answer changed since you opened it — reloaded below, please try again.',
+    no_change: 'Nothing changed.',
+    caregiver_archived: 'This record is closed.',
+    journey_unavailable: 'Feedback is not available right now.'
+  };
+  if (msg) msg.textContent = errors[data.error] || 'Could not save your answer. Please try again.';
+  if (data.error === 'stale_revision') await loadJourneyFeedback();
 }
 
 /* ---------- Portal: My Support requests & history (LP-02 staged increment) ---------- */

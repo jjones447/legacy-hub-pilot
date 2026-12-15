@@ -14,6 +14,7 @@ import { listSubscribers, subscribedForExport, subscribersCsv } from '../../_lib
 import { staffCaregiverProfile, staffProfileSummary } from '../../_lib/caregiver-profile-staff.js';
 import * as journey from '../../_lib/journey-needs.mjs';
 import * as timeline from '../../_lib/journey-timeline.mjs';
+import * as feedback from '../../_lib/journey-feedback.mjs';
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -118,6 +119,12 @@ export async function onRequestGet({ request, env, data }) {
       // GET /api/staff/caregiver/:id/timeline — recommended/scheduled/received projection (#158 increment 2)
       if (!timeline.journeyEnabled(env)) return journeyOff();
       return journeyResult(() => timeline.readTimeline(env.LEGACY_DB, getActor(request, env), pathSegments[3]));
+    }
+
+    if (subRoute === 'caregiver' && pathSegments.length === 5 && pathSegments[4] === 'feedback') {
+      // GET /api/staff/caregiver/:id/feedback — the caregiver's own feedback answers (#158 increment 3)
+      if (!feedback.journeyEnabled(env)) return journeyOff();
+      return journeyResult(() => feedback.readFeedback(env.LEGACY_DB, getActor(request, env), pathSegments[3]));
     }
 
     if (subRoute === 'caregiver') {
@@ -534,6 +541,24 @@ export async function onRequestPost({ request, env, data }) {
         if (kind === 'recommendation') return timeline.setRecommendationState(env.LEGACY_DB, actor, id, body);
         return timeline.correctDelivery(env.LEGACY_DB, actor, id, body);
       });
+    }
+
+    // Feedback writes (#158 increment 3): Staff record a verbatim phone/in-person answer or
+    // correct one. The caregiver's own portal answers are never written here.
+    if ((pathSegments.length === 5 && pathSegments[2] === 'caregiver' && pathSegments[4] === 'feedback') ||
+        (pathSegments.length === 5 && pathSegments[2] === 'feedback' && pathSegments[4] === 'revise')) {
+      if (!feedback.journeyEnabled(env)) return journeyOff();
+      const [, , kind, target, action] = pathSegments;
+      const id = kind === 'caregiver' ? target : positiveId(target);
+      if (!id) return json({ ok: false, error: `invalid ${kind} id` }, 400);
+      const { body, response } = await journeyBody(request, url);
+      if (response) return response;
+      const actor = getActor(request, env);
+      return journeyResult(() => kind === 'caregiver'
+        ? feedback.createFeedback(env.LEGACY_DB, { actor, caregiverId: id,
+            respondent: 'staff_recorded_verbatim', input: body })
+        : feedback.reviseFeedback(env.LEGACY_DB, { actor, caregiverId: null,
+            respondent: 'staff_recorded_verbatim', input: body }));
     }
 
     // Journey writes (#158 increment 1).

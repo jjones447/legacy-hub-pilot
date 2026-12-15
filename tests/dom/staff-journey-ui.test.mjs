@@ -43,15 +43,32 @@ const timelineData = (extra = {}) => ({
   ...extra,
 });
 
-function page(responses, timeline = timelineData()) {
+const feedbackData = (extra = {}) => ({
+  ok: true,
+  archived: false,
+  feedback: [
+    { id: 11, caregiver_id: 'cg1', service_kind: 'delivery', service_id: 9,
+      instrument_version: 'journey-feedback-v1', status: 'answered',
+      helped: 'a_lot', equipped: 'somewhat', supported: 'a_little',
+      comment: 'Staff note <b>synthetic</b>', next_need_type: 'respite',
+      respondent: 'staff_recorded_verbatim', revision: 2,
+      created_at: '2026-12-12 10:00:00', updated_at: '2026-12-12 10:00:00' },
+  ],
+  ...extra,
+});
+
+function page(responses, timeline = timelineData(), feedback = feedbackData()) {
   const dom = new JSDOM(html, { url: 'https://fixture.example.invalid/staff', runScripts: 'outside-only' });
   const w = dom.window;
   const calls = [];
   w.fetch = async (url, options = {}) => {
-    // The timeline GET rides along with every journey load; it is served from `timeline`
-    // without consuming the queued journey responses or the recorded call list.
+    // The timeline and feedback GETs ride along with every journey load; they are served
+    // from fixtures without consuming the queued journey responses or the recorded calls.
     if ((options.method || 'GET') === 'GET' && String(url).endsWith('/timeline')) {
       return { ok: true, status: 200, json: async () => timeline };
+    }
+    if ((options.method || 'GET') === 'GET' && String(url).endsWith('/feedback')) {
+      return { ok: true, status: 200, json: async () => feedback };
     }
     calls.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
     const [status, body] = await responses.shift();
@@ -201,4 +218,97 @@ test('a recommendation create posts its fields and request id, then reloads', as
   assert.deepEqual({ ...calls[1].body, request_id: undefined },
     { request_id: undefined, service_type: 'Synthetic <b>respite</b>', need_id: 7, source: 'staff_in_person' });
   assert.equal(calls[2].url, '/api/staff/caregiver/cg1/journey');
+});
+
+// Caregiver journey increment 3 (#158): the brief optional feedback question rides inside
+// each received timeline entry — a verbatim record form, or the caregiver's own answer
+// read-only with a Staff correction path for staff-recorded rows only.
+
+test('a received entry shows the recorded answer escaped, with a staff-only correction form', async () => {
+  const { w, section } = page([[200, journeyData()]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  const host = section.querySelector('#caregiverTimeline');
+  assert.match(host.textContent, /How did it go\?/);
+  assert.match(host.textContent, /A lot/);
+  assert.match(host.textContent, /Staff-recorded verbatim/);
+  assert.match(host.innerHTML, /Staff note &lt;b&gt;synthetic&lt;\/b&gt;/);
+  assert.equal(host.querySelector('strong b'), null);
+  const revise = host.querySelector('[data-action="journey-feedback-revise"]');
+  assert.equal(revise.dataset.feedbackId, '11');
+  assert.equal(revise.dataset.revision, '2');
+  assert.equal(revise.querySelector('input[name="comment"]').value, 'Staff note <b>synthetic</b>');
+});
+
+test('a received entry without feedback offers the verbatim record form; scheduled entries do not', async () => {
+  const { w, section } = page([[200, journeyData()]], timelineData(), feedbackData({ feedback: [] }));
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  const host = section.querySelector('#caregiverTimeline');
+  const creates = host.querySelectorAll('[data-action="journey-feedback-create"]');
+  assert.equal(creates.length, 1, 'only the received delivery is askable');
+  const form = creates[0];
+  assert.equal(form.dataset.serviceKind, 'delivery');
+  assert.equal(form.dataset.serviceId, '9');
+  assert.ok(form.querySelector('select[name="helped"]'));
+  assert.ok(form.querySelector('select[name="equipped"]'));
+  assert.equal(form.querySelector('select[name="supported"]'), null, 'the unapproved third question stays unasked');
+  assert.match(form.textContent, /Did this help with what you came to Legacy for\?/);
+  assert.match(form.textContent, /Do you feel better equipped\?/);
+  assert.match(form.textContent, /Please don't include medical details/);
+  assert.equal(host.querySelectorAll('[data-action="journey-feedback-revise"]').length, 0);
+});
+
+test('a caregiver portal answer is shown read-only with no staff correction form', async () => {
+  const portalFb = { ...feedbackData().feedback[0], id: 12, respondent: 'caregiver_portal', revision: 1 };
+  const { w, section } = page([[200, journeyData()]], timelineData(), feedbackData({ feedback: [portalFb] }));
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  const host = section.querySelector('#caregiverTimeline');
+  assert.match(host.textContent, /caregiver \(portal\)/);
+  assert.equal(host.querySelectorAll('[data-action="journey-feedback-revise"]').length, 0);
+  assert.equal(host.querySelectorAll('[data-action="journey-feedback-create"]').length, 0);
+});
+
+test('a feedback create posts its service target and request id, then reloads', async () => {
+  const { w, section, calls } = page(
+    [[200, journeyData()], [201, { ok: true, feedback: { id: 20 } }], [200, journeyData()]],
+    timelineData(), feedbackData({ feedback: [] }));
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  const form = section.querySelector('[data-action="journey-feedback-create"]');
+  form.querySelector('select[name="status"]').value = 'answered';
+  form.querySelector('select[name="helped"]').value = 'a_lot';
+  form.querySelector('select[name="equipped"]').value = 'somewhat';
+  form.querySelector('input[name="comment"]').value = 'Synthetic note';
+  form.querySelector('select[name="next_need_type"]').value = 'respite';
+  await w.submitJourneyForm(form, 'journey-feedback-create', null);
+  await wait();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].url, '/api/staff/caregiver/cg1/feedback');
+  assert.match(calls[1].body.request_id, /^fb_[0-9a-f-]{32,}$/);
+  assert.deepEqual({ ...calls[1].body, request_id: undefined },
+    { request_id: undefined, service_kind: 'delivery', service_id: 9, status: 'answered',
+      helped: 'a_lot', equipped: 'somewhat', supported: null,
+      comment: 'Synthetic note', next_need_type: 'respite' });
+  assert.equal(calls[2].url, '/api/staff/caregiver/cg1/journey');
+});
+
+test('a feedback failure shows the honest banner without losing the form', async () => {
+  const { w, section } = page(
+    [[200, journeyData()], [409, { ok: false, error: 'feedback_already_recorded' }]],
+    timelineData(), feedbackData({ feedback: [] }));
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  const form = section.querySelector('[data-action="journey-feedback-create"]');
+  form.querySelector('select[name="status"]').value = 'declined';
+  await w.submitJourneyForm(form, 'journey-feedback-create', null);
+  await wait();
+  const banner = section.querySelector('.journey-error');
+  assert.match(banner.textContent, /already recorded/);
 });
