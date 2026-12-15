@@ -673,7 +673,7 @@ function checkPortalSession() {
         window.portalSupportRefresh?.();
         window.portalRespiteRefresh?.();
         loadWellness();
-        loadJourneyFeedback();
+        if (typeof loadJourneyFeedback === 'function') loadJourneyFeedback();
         if (document.getElementById('portalSupportForm')) {
           loadPortalSupport();
         }
