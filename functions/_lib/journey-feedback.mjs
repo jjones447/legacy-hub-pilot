@@ -25,12 +25,15 @@ export { journeyEnabled, isJourneySchemaMissing };
 export const INSTRUMENT_VERSION = 'journey-feedback-v1';
 export const FEEDBACK_SCALE = ['not_at_all', 'a_little', 'somewhat', 'a_lot', 'not_sure', 'prefer_not'];
 export const FEEDBACK_STATUSES = ['answered', 'declined', 'not_asked'];
-// The three reviewed questions, in order, with their plain-language prompts for UI copy.
+// The reviewed questions, in order, with their plain-language prompts for UI copy.
+// Wording is Shanelle's Dec 8 approved set verbatim (ct-2 c7743298403): two questions only —
+// the third (supported) column stays nullable and unasked until she approves it.
 export const FEEDBACK_QUESTIONS = [
-  { key: 'helped', prompt: 'Did this support help with the concern you brought to Legacy?' },
-  { key: 'equipped', prompt: 'Do you feel better equipped to care?' },
-  { key: 'supported', prompt: 'Did you feel less overwhelmed or more supported?' },
+  { key: 'helped', prompt: 'Did this help with what you came to Legacy for?' },
+  { key: 'equipped', prompt: 'Do you feel better equipped?' },
 ];
+// Columns kept for the unapproved third question: validated if ever sent, never asked in v1.
+const UNASKED_KEYS = ['supported'];
 export const FEEDBACK_SCALE_LABELS = {
   not_at_all: 'Not at all', a_little: 'A little', somewhat: 'Somewhat',
   a_lot: 'A lot', not_sure: 'Not sure', prefer_not: 'Prefer not to answer',
@@ -68,23 +71,25 @@ async function staffActive(db, actor) {
   return Boolean(await db.prepare(`SELECT 1 AS ok WHERE ${ACTIVE_STAFF}`).bind(actor).first());
 }
 
-// Validates the answer payload. 'answered' needs all three scale picks; 'declined' and
-// 'not_asked' carry no answers at all — an unanswered service is never a negative score.
-// Portal caregivers may only answer or decline; 'not_asked' is a Staff-side marker.
+// Validates the answer payload. 'answered' needs at least one of the two asked questions;
+// skipped questions stay null — distinct from 'Not at all' (ct-2 c7743298403 item 3).
+// 'declined' and 'not_asked' carry no answers at all — an unanswered service is never a
+// negative score. Portal caregivers may only answer or decline; 'not_asked' is Staff-side.
 function validateAnswers(input, { staff }) {
   const status = input?.status;
   if (!FEEDBACK_STATUSES.includes(status) || (!staff && status === 'not_asked')) {
     return { error: 'Choose answered or declined.' };
   }
   const out = { status, helped: null, equipped: null, supported: null };
-  for (const key of ['helped', 'equipped', 'supported']) {
+  for (const key of [...FEEDBACK_QUESTIONS.map((q) => q.key), ...UNASKED_KEYS]) {
     const value = input?.[key];
     if (value === undefined || value === null || value === '') continue;
     if (!FEEDBACK_SCALE.includes(value)) return { error: 'Choose an answer from the list.' };
     out[key] = value;
   }
-  if (status === 'answered' && (out.helped === null || out.equipped === null || out.supported === null)) {
-    return { error: 'Answer all three questions, or choose declined.' };
+  const askedKeys = FEEDBACK_QUESTIONS.map((q) => q.key);
+  if (status === 'answered' && !askedKeys.some((key) => out[key] !== null)) {
+    return { error: 'Answer at least one question, or choose declined.' };
   }
   if (status !== 'answered' && (out.helped !== null || out.equipped !== null || out.supported !== null)) {
     return { error: 'Declined and not-asked records carry no answers.' };

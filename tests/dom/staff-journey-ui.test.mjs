@@ -254,7 +254,9 @@ test('a received entry without feedback offers the verbatim record form; schedul
   assert.equal(form.dataset.serviceId, '9');
   assert.ok(form.querySelector('select[name="helped"]'));
   assert.ok(form.querySelector('select[name="equipped"]'));
-  assert.ok(form.querySelector('select[name="supported"]'));
+  assert.equal(form.querySelector('select[name="supported"]'), null, 'the unapproved third question stays unasked');
+  assert.match(form.textContent, /Did this help with what you came to Legacy for\?/);
+  assert.match(form.textContent, /Do you feel better equipped\?/);
   assert.match(form.textContent, /Please don't include medical details/);
   assert.equal(host.querySelectorAll('[data-action="journey-feedback-revise"]').length, 0);
 });
@@ -282,7 +284,6 @@ test('a feedback create posts its service target and request id, then reloads', 
   form.querySelector('select[name="status"]').value = 'answered';
   form.querySelector('select[name="helped"]').value = 'a_lot';
   form.querySelector('select[name="equipped"]').value = 'somewhat';
-  form.querySelector('select[name="supported"]').value = 'a_little';
   form.querySelector('input[name="comment"]').value = 'Synthetic note';
   form.querySelector('select[name="next_need_type"]').value = 'respite';
   await w.submitJourneyForm(form, 'journey-feedback-create', null);
@@ -292,7 +293,7 @@ test('a feedback create posts its service target and request id, then reloads', 
   assert.match(calls[1].body.request_id, /^fb_[0-9a-f-]{32,}$/);
   assert.deepEqual({ ...calls[1].body, request_id: undefined },
     { request_id: undefined, service_kind: 'delivery', service_id: 9, status: 'answered',
-      helped: 'a_lot', equipped: 'somewhat', supported: 'a_little',
+      helped: 'a_lot', equipped: 'somewhat', supported: null,
       comment: 'Synthetic note', next_need_type: 'respite' });
   assert.equal(calls[2].url, '/api/staff/caregiver/cg1/journey');
 });

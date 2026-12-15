@@ -11,8 +11,14 @@ passed, in this order.
 - **Caregiver portal card "How did it go?"** (`portal.html` + `app.js`): one entry per received
   service (a `support_delivery` row or an attended registration — never a recommendation,
   scheduled or no-show registration). Each entry shows the caregiver's saved answer, or a
-  collapsed optional form: three scale questions, an optional ≤500-char comment (with SEC2's
-  "no medical details or other people's names" helper), and an optional next-need pick.
+  collapsed optional form: the two questions Shanelle approved verbatim on Dec 8
+  ("Did this help with what you came to Legacy for?" / "Do you feel better equipped?"), an
+  optional ≤500-char comment (with SEC2's "no medical details or other people's names"
+  helper), and an optional next-need pick using the same seven labels as increment 1.
+  Questions may be answered partially — a skipped question stays null, distinct from
+  "Not at all"; the whole card is optional and per-question "Prefer not to answer" is the
+  single decline path. The third question (`supported`) stays a nullable unasked column
+  until she approves it (ct-2 c7743298403).
 - **Staff caregiver page**: inside each received timeline entry, the same answers — a
   staff-recorded verbatim form, the caregiver's own portal answer shown read-only, or a
   "Correct this answer" form for staff-recorded rows only.
@@ -29,8 +35,10 @@ passed, in this order.
 - **Only received evidence is askable.** `service_kind` + `service_id` must resolve to a
   `support_delivery` row or an `attended` registration belonging to that caregiver.
 - **A declined or never-asked service is not negative feedback.** `status` is
-  `answered` / `declined` / `not_asked`; only `answered` carries the three scale values.
-  Portal caregivers may only `answered` or `declined`; `not_asked` is a Staff-side marker.
+  `answered` / `declined` / `not_asked`; `answered` needs at least one of the two asked
+  questions and may skip the rest (null, never "Not at all"). `declined` and `not_asked`
+  carry no answers. Portal caregivers may only `answered` or `declined`; `not_asked` is a
+  Staff-side marker.
 - **Respondent is pinned server-side.** Portal answers are `caregiver_portal` (owner = verified
   session caregiver, exact id match on revise); Staff entries are `staff_recorded_verbatim`.
   Staff can never write or overwrite a caregiver's own words, and a caregiver cannot revise a

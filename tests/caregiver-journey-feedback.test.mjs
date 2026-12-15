@@ -111,20 +111,28 @@ test('only received evidence is askable: attended registration yes, scheduled/ca
   assert.equal(count('support_feedback'), 1);
 });
 
-test('answered needs all three scale picks; declined and not_asked carry no answers', async () => {
-  assert.equal((await feedback.createFeedback(db, portal({ input: answered({ helped: null }) }))).error,
-    'Answer all three questions, or choose declined.');
+test('answered needs at least one asked question; skipped stays null, distinct from not_at_all', async () => {
+  assert.equal((await feedback.createFeedback(db, portal({ input: answered({ helped: null, equipped: null }) }))).error,
+    'Answer at least one question, or choose declined.');
+  const partial = await feedback.createFeedback(db, portal({ input: answered({ equipped: null }) }));
+  assert.equal(partial.status, 201, 'one answered question is enough');
+  assert.equal(partial.feedback.helped, 'a_lot');
+  assert.equal(partial.feedback.equipped, null, 'skipped stays null');
+  assert.equal((await feedback.createFeedback(db, portal({ input: answered({
+    request_id: 'req_fb_sup1', service_kind: 'registration', service_id: 101,
+    helped: null, equipped: null, supported: 'a_lot' }) }))).error,
+    'Answer at least one question, or choose declined.', 'the unasked third question cannot satisfy answered');
   assert.equal((await feedback.createFeedback(db, portal({ input: answered({ status: 'declined' }) }))).error,
     'Declined and not-asked records carry no answers.');
   const declined = await feedback.createFeedback(db, portal({ input: {
-    request_id: 'req_fb_dec1', service_kind: 'delivery', service_id: 201, status: 'declined' } }));
+    request_id: 'req_fb_dec1', service_kind: 'registration', service_id: 101, status: 'declined' } }));
   assert.equal(declined.status, 201);
   assert.equal(declined.feedback.helped, null);
   assert.equal((await feedback.createFeedback(db, portal({ input: answered({
     request_id: 'req_fb_na1', service_kind: 'registration', service_id: 101, status: 'not_asked' }) }))).error,
     'Choose answered or declined.', 'portal caregivers cannot mark not_asked');
-  assert.equal((await feedback.createFeedback(db, staff({ input: {
-    request_id: 'req_fb_na2', service_kind: 'registration', service_id: 101, status: 'not_asked' } }))).status, 201,
+  assert.equal((await feedback.createFeedback(db, staff({ caregiverId: 'cg2', input: {
+    request_id: 'req_fb_na2', service_kind: 'registration', service_id: 104, status: 'not_asked' } }))).status, 201,
     'staff may mark a service not asked');
 });
 
@@ -201,7 +209,9 @@ test('portal read lists only received services, each with its feedback or null',
   const reg = read.services.find((s) => s.kind === 'registration');
   assert.equal(reg.feedback, null, 'an unanswered service is askable, not negative');
   assert.equal(read.services.length, 2);
-  assert.equal(read.questions.length, 3);
+  assert.equal(read.questions.length, 2, 'only the two approved questions are asked in v1');
+  assert.deepEqual(read.questions.map((q) => q.prompt),
+    ['Did this help with what you came to Legacy for?', 'Do you feel better equipped?']);
 });
 
 test('staff read audits journey.view and returns every row for the caregiver', async () => {

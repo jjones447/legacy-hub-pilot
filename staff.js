@@ -1198,9 +1198,9 @@ function eventsCountText(events) {
 // steps. The section stays hidden when the site has CAREGIVER_JOURNEY off (404). Every save sends
 // the revision it was shown; a stale save is refused and the section reloads.
 const JOURNEY_NEED_LABELS = {
-  respite: 'Respite / time away', dementia_behaviors: 'Dementia-related behaviors',
-  stress_emotional: 'Stress / emotional support', education_practical: 'Education / practical guidance',
-  wellness: 'Wellness', social_support_groups: 'Social / support groups', other: 'Other',
+  respite: 'Respite and time away', dementia_behaviors: 'Dementia-related behaviors',
+  stress_emotional: 'Stress and emotional support', education_practical: 'Education and practical guidance',
+  wellness: 'Wellness', social_support_groups: 'Social and support groups', other: 'Other resources',
 };
 const JOURNEY_STATE_LABELS = { open: 'Open', in_progress: 'In progress', met: 'Met', closed_by_choice: 'Closed by choice' };
 const JOURNEY_SOURCE_LABELS = {
@@ -1268,10 +1268,11 @@ const FEEDBACK_SCALE_LABELS = {
   a_lot: 'A lot', not_sure: 'Not sure', prefer_not: 'Prefer not to answer',
 };
 const FEEDBACK_STATUS_LABELS = { answered: 'Answered', declined: 'Declined', not_asked: 'Not asked' };
+// Shanelle's Dec 8 approved wording verbatim (ct-2 c7743298403): two questions; the third
+// stays unasked in v1. Staff read them aloud exactly as the caregiver sees them in the portal.
 const FEEDBACK_QUESTIONS = [
-  ['helped', 'Did this support help with the concern they brought to Legacy?'],
-  ['equipped', 'Do they feel better equipped to care?'],
-  ['supported', 'Did they feel less overwhelmed or more supported?'],
+  ['helped', 'Did this help with what you came to Legacy for?'],
+  ['equipped', 'Do you feel better equipped?'],
 ];
 const FEEDBACK_COMMENT_HELP = 'Please don\'t include medical details or other people\'s names.';
 
@@ -1563,7 +1564,7 @@ async function submitJourneyForm(form, action, submitter) {
       status: values.status,
       helped: answered ? values.helped : null,
       equipped: answered ? values.equipped : null,
-      supported: answered ? values.supported : null,
+      supported: null, // third question stays unasked until Shanelle approves it (ct-2 c7743298403)
       comment: values.comment || null,
       next_need_type: values.next_need_type || null,
     };

@@ -13,8 +13,11 @@
 -- asked about). instrument_version is pinned server-side ('journey-feedback-v1') so a
 -- future wording change is a new version, never an overwrite.
 --
--- Three bounded scale answers (helped / equipped / supported), an optional <=500-char
--- comment, and an optional next-need pick. status distinguishes answered / declined /
+-- Two bounded scale answers are asked in v1 (helped / equipped — Shanelle's Dec 8 approved
+-- wording, ct-2 c7743298403); supported stays a nullable unasked column until she approves
+-- it. Questions may be answered partially — a skipped question is NULL, distinct from
+-- 'Not at all'. An optional <=500-char comment and an optional next-need pick.
+-- status distinguishes answered / declined /
 -- not_asked — a declined or unasked service is never counted as negative feedback.
 -- respondent separates a verified caregiver's own portal answer from a Staff-recorded
 -- verbatim phone/in-person answer; Staff impressions are never stored as caregiver

@@ -2358,14 +2358,15 @@ async function submitWellness(button) {
 // The caregiver's own brief "how did it go?" answers for received support. Renders only
 // when the site has CAREGIVER_JOURNEY on and the caregiver has received services; the API
 // 404s otherwise and the card simply stays hidden.
+// Shanelle's approved need labels, identical to the staff journey list (ct-2 c7743298403).
 const PORTAL_FEEDBACK_NEED_LABELS = {
-  respite: 'Respite',
-  dementia_behaviors: 'Dementia behaviors',
-  stress_emotional: 'Stress or emotional support',
-  education_practical: 'Education or practical help',
+  respite: 'Respite and time away',
+  dementia_behaviors: 'Dementia-related behaviors',
+  stress_emotional: 'Stress and emotional support',
+  education_practical: 'Education and practical guidance',
   wellness: 'Wellness',
-  social_support_groups: 'Social support groups',
-  other: 'Something else'
+  social_support_groups: 'Social and support groups',
+  other: 'Other resources'
 };
 
 function portalFeedbackStale(gen, key) {
@@ -2422,14 +2423,9 @@ function portalFeedbackForm(service, fb, questions, scale) {
     form.dataset.revision = String(fb.revision || 1);
   }
 
-  const status = portalFeedbackSelect('status', [
-    { value: 'answered', label: 'Share my answers' },
-    { value: 'declined', label: 'Rather not say' }
-  ], fb && fb.status === 'declined' ? 'declined' : 'answered');
-  const statusLabel = portalFeedbackLabel('My answer');
-  statusLabel.appendChild(status);
-  form.appendChild(statusLabel);
-
+  // No status select: the whole card is optional, and each scale's "Prefer not to answer"
+  // is the single way to decline a question (ct-2 c7743298403 item 4). Submitting always
+  // records status 'answered' with whatever was picked; skipped questions stay null.
   const scaleOptions = [{ value: '', label: 'Choose…' }].concat(
     Object.keys(scale).map(function (key) { return { value: key, label: scale[key] }; }));
   questions.forEach(function (q) {
@@ -2521,13 +2517,11 @@ async function submitJourneyFeedback(form) {
     const el = form.elements[name];
     return el ? String(el.value || '') : '';
   };
-  const status = value('status') === 'declined' ? 'declined' : 'answered';
-  const answered = status === 'answered';
   const body = {
-    status: status,
-    helped: answered && value('helped') ? value('helped') : null,
-    equipped: answered && value('equipped') ? value('equipped') : null,
-    supported: answered && value('supported') ? value('supported') : null,
+    status: 'answered',
+    helped: value('helped') ? value('helped') : null,
+    equipped: value('equipped') ? value('equipped') : null,
+    supported: null,
     comment: value('comment') || null,
     next_need_type: value('next_need_type') || null
   };
