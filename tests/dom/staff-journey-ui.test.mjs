@@ -28,11 +28,31 @@ const journeyData = (extra = {}) => ({
   ...extra,
 });
 
-function page(responses) {
+const timelineData = (extra = {}) => ({
+  ok: true,
+  archived: false,
+  needs: [{ id: 7, need_type: 'respite', other_text: null, state: 'open', source: 'staff_phone', confirmed: 1, revision: 2 }],
+  entries: [
+    { kind: 'recommendation', id: 'rec-3', state: 'scheduled', service_type: '<b>Respite</b> visit', need_id: 7,
+      need_label: 'Respite', at: '2026-12-10 09:00:00', source: 'staff_phone', recorded_by: STAFF, revision: 2,
+      registration: { id: 5, event_id: 2, title: 'Fictional <i>respite</i> session', type: 'respite', starts_at: '2026-12-18 10:00:00' } },
+    { kind: 'delivery', id: 'del-9', state: 'received', service_type: 'Care management call', need_id: null, need_label: null,
+      at: '2026-12-11', source: 'staff_in_person', recorded_by: STAFF, evidence_ref: 'log-441', minutes: null, revision: 1,
+      registration: null },
+  ],
+  ...extra,
+});
+
+function page(responses, timeline = timelineData()) {
   const dom = new JSDOM(html, { url: 'https://fixture.example.invalid/staff', runScripts: 'outside-only' });
   const w = dom.window;
   const calls = [];
   w.fetch = async (url, options = {}) => {
+    // The timeline GET rides along with every journey load; it is served from `timeline`
+    // without consuming the queued journey responses or the recorded call list.
+    if ((options.method || 'GET') === 'GET' && String(url).endsWith('/timeline')) {
+      return { ok: true, status: 200, json: async () => timeline };
+    }
     calls.push({ url, method: options.method || 'GET', body: options.body ? JSON.parse(options.body) : null });
     const [status, body] = await responses.shift();
     return { ok: status < 400, status, json: async () => body };
@@ -129,3 +149,52 @@ for (const [name, answer] of [['succeeds', [200, { ok: true }]], ['is refused as
     assert.equal(section.innerHTML, '<p id="nextRecord">Another caregiver</p>');
   });
 }
+
+// Caregiver journey increment 2 (#158): the staff-only support timeline rides inside the
+// same section, fed by its own GET that the harness serves without touching the queue.
+
+test('the support timeline renders escaped entries with state badges and per-row revisions', async () => {
+  const { w, section } = page([[200, journeyData()]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  const host = section.querySelector('#caregiverTimeline');
+  assert.ok(host, 'timeline host rendered inside the journey section');
+  assert.match(host.innerHTML, /&lt;b&gt;Respite&lt;\/b&gt; visit/);
+  assert.equal(host.querySelector('b'), null);
+  assert.match(host.textContent, /Scheduled/);
+  assert.match(host.textContent, /Received/);
+  assert.match(host.innerHTML, /Fictional &lt;i&gt;respite&lt;\/i&gt; session/);
+  assert.equal(host.querySelectorAll('i').length, 0);
+  assert.equal(host.querySelector('[data-action="journey-rec-state"][data-rec-id="3"]').dataset.revision, '2');
+  assert.equal(host.querySelector('[data-action="journey-del-correct"][data-delivery-id="9"]').dataset.revision, '1');
+  assert.ok(host.querySelector('[data-action="journey-rec-create"]'));
+  assert.ok(host.querySelector('[data-action="journey-del-create"]'));
+});
+
+test('a timeline failure shows an honest message instead of stale entries', async () => {
+  const { w, section } = page([[200, journeyData()]], { ok: false, error: 'unavailable' });
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  assert.match(section.querySelector('#caregiverTimeline').textContent, /could not be loaded/);
+});
+
+test('a recommendation create posts its fields and request id, then reloads', async () => {
+  const { w, section, calls } = page([[200, journeyData()], [201, { ok: true, id: 'rec-4' }], [200, journeyData()]]);
+  await w.loadCaregiverJourney('cg1', 1);
+  await wait();
+  await wait();
+  const form = section.querySelector('[data-action="journey-rec-create"]');
+  form.querySelector('input[name="service_type"]').value = 'Synthetic <b>respite</b>';
+  form.querySelector('select[name="need_id"]').value = '7';
+  form.querySelector('select[name="source"]').value = 'staff_in_person';
+  await w.submitJourneyForm(form, 'journey-rec-create', null);
+  await wait();
+  assert.equal(calls.length, 3);
+  assert.equal(calls[1].url, '/api/staff/caregiver/cg1/recommendations');
+  assert.match(calls[1].body.request_id, /^rec_[0-9a-f]{32}$/);
+  assert.deepEqual({ ...calls[1].body, request_id: undefined },
+    { request_id: undefined, service_type: 'Synthetic <b>respite</b>', need_id: 7, source: 'staff_in_person' });
+  assert.equal(calls[2].url, '/api/staff/caregiver/cg1/journey');
+});
