@@ -1204,8 +1204,8 @@ const JOURNEY_NEED_LABELS = {
 };
 const JOURNEY_STATE_LABELS = { open: 'Open', in_progress: 'In progress', met: 'Met', closed_by_choice: 'Closed by choice' };
 const JOURNEY_SOURCE_LABELS = {
-  caregiver_portal: 'caregiver (portal)', staff_phone: 'Staff, by phone', staff_in_person: 'Staff, in person',
-  staff_other: 'Staff, other', intake_import: 'imported, unconfirmed',
+  caregiver_portal: 'Caregiver portal', staff_phone: 'Staff, by phone', staff_in_person: 'Staff, in person',
+  staff_other: 'Staff, other', intake_import: 'Imported (unconfirmed)',
 };
 const JOURNEY_ERRORS = {
   stale_revision: 'Someone else saved this first. The section has been reloaded; check it and try again.',
@@ -1250,8 +1250,8 @@ const TIMELINE_STATE_LABELS = {
 };
 const TIMELINE_SOURCE_LABELS = {
   staff_phone: 'Staff, by phone', staff_in_person: 'Staff, in person', staff_other: 'Staff, other',
-  caregiver_portal: 'caregiver (portal)', intake_import: 'imported, unconfirmed',
-  referral_confirmed: 'confirmed referral', other: 'other', registration: 'event registration',
+  caregiver_portal: 'Caregiver portal', intake_import: 'Imported (unconfirmed)',
+  referral_confirmed: 'Confirmed referral', other: 'Other', registration: 'Registration',
 };
 const TIMELINE_ERRORS = {
   ...JOURNEY_ERRORS,
@@ -1300,8 +1300,11 @@ function renderCaregiverTimeline(data) {
     const need = entry.need_label ? ` · for ${escapeHtml(entry.need_label)}` : '';
     const reg = entry.registration
       ? ` · ${escapeHtml(entry.registration.title)}${entry.registration.starts_at ? ` (${escapeHtml(formatContactTime(entry.registration.starts_at))})` : ''}` : '';
-    const detail = entry.kind === 'delivery' && entry.evidence_ref ? ` · ref ${escapeHtml(entry.evidence_ref)}` : '';
-    const minutes = entry.minutes ? ` · ${escapeHtml(entry.minutes)} min recorded` : '';
+    const detail = entry.kind === 'delivery' && entry.evidence_ref && !String(entry.evidence_ref).startsWith('auto:')
+      ? ` · ref ${escapeHtml(entry.evidence_ref)}` : '';
+    const respite = /respite/i.test(entry.service_type || '') || /respite/i.test(entry.registration?.type || '');
+    const minutes = entry.minutes ? ` · ${escapeHtml(entry.minutes)} min recorded`
+      : (respite ? ' · Respite hours: not recorded yet' : '');
     let controls = '';
     if (entry.kind === 'recommendation' && ['recommended', 'scheduled'].includes(entry.state)) {
       controls = `<form data-action="journey-rec-state" data-rec-id="${escapeHtml(entry.id.slice(4))}" data-revision="${escapeHtml(entry.revision)}" class="form-row-compact mt-4">
@@ -1324,7 +1327,7 @@ function renderCaregiverTimeline(data) {
         <span class="badge ${entry.state === 'received' ? 'badge-outline' : 'badge-amber'}">${escapeHtml(TIMELINE_STATE_LABELS[entry.state] || entry.state)}</span>
         <span class="small muted">${when} · ${escapeHtml(TIMELINE_SOURCE_LABELS[entry.source] || entry.source || '')}${need}${reg}${detail}${minutes}</span>
         ${controls}</div></div>`;
-  }).join('') || '<p class="small muted">No support timeline entries yet.</p>';
+  }).join('') || '<p class="small muted">No support timeline entries yet. Use Recommend support to add the first step.</p>';
 
   const recommend = `<details class="mt-8">
     <summary class="cursor-pointer note-section-summary"><strong>Recommend support</strong></summary>
@@ -1332,7 +1335,7 @@ function renderCaregiverTimeline(data) {
       <div class="form-row-compact">
         <label class="form-label-small">Support <input type="text" name="service_type" maxlength="120" required class="form-input-compact"></label>
         <label class="form-label-small">For need <select name="need_id" class="form-input-compact">${timelineNeedOptions(data.needs)}</select></label>
-        <label class="form-label-small">Shared <select name="source" class="form-input-compact">${journeyOptions(TIMELINE_SOURCE_LABELS, 'staff_phone', ['caregiver_portal', 'intake_import', 'referral_confirmed', 'other', 'registration'])}</select></label>
+        <label class="form-label-small">How it was shared <select name="source" class="form-input-compact">${journeyOptions(TIMELINE_SOURCE_LABELS, 'staff_phone', ['caregiver_portal', 'intake_import', 'referral_confirmed', 'other', 'registration'])}</select></label>
       </div>
       <button type="submit" class="btn btn-sm btn-plum">Add recommendation</button>
     </form></details>`;
@@ -1346,7 +1349,7 @@ function renderCaregiverTimeline(data) {
         <label class="form-label-small">Known by <select name="evidence_source" class="form-input-compact">${journeyOptions(TIMELINE_SOURCE_LABELS, 'staff_in_person', ['caregiver_portal', 'intake_import', 'staff_other', 'registration'])}</select></label>
       </div>
       <div class="form-row-compact">
-        <label class="form-label-small">Reference <input type="text" name="evidence_ref" maxlength="120" required class="form-input-compact" placeholder="e.g. session log or referral id"></label>
+        <label class="form-label-small">Reference (optional) <input type="text" name="evidence_ref" maxlength="120" class="form-input-compact" placeholder="e.g. session log or referral id"></label>
         <label class="form-label-small">For need <select name="need_id" class="form-input-compact">${timelineNeedOptions(data.needs)}</select></label>
       </div>
       <button type="submit" class="btn btn-sm btn-plum">Record delivery</button>

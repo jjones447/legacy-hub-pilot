@@ -13,7 +13,7 @@ Nothing changes until both gates below are passed, in this order.
   - `GET /api/staff/caregiver/:id/timeline`
   - `POST /api/staff/caregiver/:id/recommendations` `{ request_id, service_type, need_id?, source }`
   - `POST /api/staff/recommendation/:id/state` `{ state, reason?, registration_id?, revision }`
-  - `POST /api/staff/caregiver/:id/deliveries` `{ request_id, service_type, occurred_at, evidence_source, evidence_ref, need_id? }`
+  - `POST /api/staff/caregiver/:id/deliveries` `{ request_id, service_type, occurred_at, evidence_source, evidence_ref?, need_id? }`
   - `POST /api/staff/delivery/:id/correct` `{ occurred_at?, service_type?, need_id?, reason, revision }`
 
 ## Rules the code enforces
@@ -23,11 +23,14 @@ Nothing changes until both gates below are passed, in this order.
   never appears as support received.
 - **No double counting:** a recommendation that links a `registration_id` folds that registration
   into its own entry; `evidence_ref` is UNIQUE so a retried or duplicated delivery is refused,
-  never counted twice; a retried create with the same `request_id` is one row.
+  never counted twice (a blank ref stores an `auto:<request_id>` dedupe key); a retried create
+  with the same `request_id` is one row.
 - **A recommendation never asserts delivery.** Only an attended registration or a
   `support_delivery` row is received evidence. `declined` and `withdrawn` need a reason.
 - **Respite hours stay unknown:** `minutes` is NULL and is not writable through the correction
   route; it is never defaulted from an event's scheduled length (waits on #369's hours storage).
+  The staff timeline says "Respite hours: not recorded yet" on respite-type entries until then,
+  matching the Dec 10 written promise to Shanelle.
 - Same guard set as increment 1: active-Staff recheck and non-archived caregiver inside every
   write, one D1 batch per change, compare-and-swap on `revision`, same-origin JSON ≤ 4 KB,
   `journey.view` audit on every open, free text audited as length + SHA-256 only, and

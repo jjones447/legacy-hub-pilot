@@ -272,8 +272,10 @@ export async function setRecommendationState(db, actorEmail, recId, input) {
 }
 
 // POST /api/staff/caregiver/:id/deliveries
-// { request_id, service_type, occurred_at, evidence_source, evidence_ref, need_id? }
+// { request_id, service_type, occurred_at, evidence_source, evidence_ref?, need_id? }
 // evidence_ref is UNIQUE: a retried or duplicated record is refused, never counted twice.
+// It is optional for staff who have no log or referral id; a blank ref stores an
+// 'auto:<request_id>' dedupe key instead (still UNIQUE, never shown as a ref in the UI).
 export async function recordDelivery(db, actorEmail, caregiverId, input) {
   const actor = normalizeEmail(actorEmail);
   const requestId = input?.request_id;
@@ -286,7 +288,8 @@ export async function recordDelivery(db, actorEmail, caregiverId, input) {
     return fail(400, 'Say how this delivery is known (in person, by phone, confirmed referral or other).');
   }
   const evidenceRef = boundedText(input?.evidence_ref, 120);
-  if (evidenceRef.error || evidenceRef.value === null) return fail(400, 'Enter a reference for this delivery record.');
+  if (evidenceRef.error) return fail(400, 'Keep the reference to 120 characters or fewer.');
+  const ref = evidenceRef.value ?? `auto:${requestId}`;
   const need = await needFor(db, caregiverId, input?.need_id ?? null);
   if (need.error) return fail(400, 'That need does not belong to this caregiver.');
   const key = `staff:${caregiverId}:del:${requestId}`;
@@ -299,7 +302,7 @@ export async function recordDelivery(db, actorEmail, caregiverId, input) {
     if (!live) return fail(404, 'caregiver not found');
     const same = row.caregiver_id === caregiverId && row.service_type === service.value
       && row.occurred_at === occurredAt && row.evidence_source === input.evidence_source
-      && row.evidence_ref === evidenceRef.value && row.need_id === need.need_id;
+      && row.evidence_ref === ref && row.need_id === need.need_id;
     return same ? { ok: true, status: 200, replayed: true, delivery: { id: row.id } } : fail(409, 'idempotency_conflict');
   };
   const earlier = await replay();
@@ -313,13 +316,13 @@ export async function recordDelivery(db, actorEmail, caregiverId, input) {
         WHERE ${ACTIVE_STAFF} AND ${LIVE_CAREGIVER}
           AND (? IS NULL OR EXISTS (SELECT 1 FROM caregiver_need WHERE id = ? AND caregiver_id = ?))`)
         .bind(caregiverId, need.need_id, service.value, occurredAt, input.evidence_source,
-          evidenceRef.value, actor, key, actor, actor, caregiverId, need.need_id, need.need_id, caregiverId),
+          ref, actor, key, actor, actor, caregiverId, need.need_id, need.need_id, caregiverId),
       db.prepare(`INSERT INTO audit_log (actor, action, entity, entity_id, before_json, after_json)
         SELECT ?, 'journey.delivery.record', 'support_delivery', CAST(id AS TEXT), NULL, ?
         FROM support_delivery WHERE create_key = ? AND changes() = 1`)
         .bind(actor, JSON.stringify({ caregiver_id: caregiverId, service_type: service.value,
           occurred_at: occurredAt, evidence_source: input.evidence_source,
-          evidence_ref: evidenceRef.value, need_id: need.need_id, minutes: null }), key),
+          evidence_ref: ref, need_id: need.need_id, minutes: null }), key),
     ]);
     if (!insert.meta.changes) {
       if (!(await staffActive(db, actor))) return fail(403, 'staff_inactive');

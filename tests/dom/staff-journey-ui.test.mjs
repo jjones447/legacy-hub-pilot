@@ -164,6 +164,10 @@ test('the support timeline renders escaped entries with state badges and per-row
   assert.equal(host.querySelector('b'), null);
   assert.match(host.textContent, /Scheduled/);
   assert.match(host.textContent, /Received/);
+  assert.match(host.textContent, /Respite hours: not recorded yet/);
+  assert.match(host.textContent, /Caregiver portal|Staff, by phone/);
+  assert.match(host.innerHTML, /Reference \(optional\)/);
+  assert.match(host.innerHTML, /How it was shared/);
   assert.match(host.innerHTML, /Fictional &lt;i&gt;respite&lt;\/i&gt; session/);
   assert.equal(host.querySelectorAll('i').length, 0);
   assert.equal(host.querySelector('[data-action="journey-rec-state"][data-rec-id="3"]').dataset.revision, '2');

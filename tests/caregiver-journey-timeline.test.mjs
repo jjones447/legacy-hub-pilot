@@ -194,6 +194,23 @@ test('delivery is idempotent by request and by evidence_ref; minutes stays NULL'
   assert.match(badSource.error, /how this delivery is known/);
 });
 
+test('a blank delivery reference stores an auto dedupe key; the field stays optional', async () => {
+  const first = await timeline.recordDelivery(db, STAFF, 'cg1',
+    delivery({ request_id: 'req_del_0100', evidence_ref: null }));
+  assert.equal(first.status, 201);
+  assert.equal(first.delivery.evidence_ref, 'auto:req_del_0100');
+  assert.equal(first.delivery.minutes, null);
+  const replay = await timeline.recordDelivery(db, STAFF, 'cg1',
+    delivery({ request_id: 'req_del_0100', evidence_ref: '' }));
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.delivery.id, first.delivery.id);
+  const other = await timeline.recordDelivery(db, STAFF, 'cg1',
+    delivery({ request_id: 'req_del_0101', evidence_ref: '   ' }));
+  assert.equal(other.status, 201);
+  assert.equal(other.delivery.evidence_ref, 'auto:req_del_0101');
+  assert.equal(count('support_delivery'), 2);
+});
+
 test('delivery correction is compare-and-swap with a required reason; minutes is not writable', async () => {
   const first = await timeline.recordDelivery(db, STAFF, 'cg1', delivery());
   const id = first.delivery.id;
