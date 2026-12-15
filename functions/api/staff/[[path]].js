@@ -15,6 +15,7 @@ import { staffCaregiverProfile, staffProfileSummary } from '../../_lib/caregiver
 import * as journey from '../../_lib/journey-needs.mjs';
 import * as timeline from '../../_lib/journey-timeline.mjs';
 import * as feedback from '../../_lib/journey-feedback.mjs';
+import * as queue from '../../_lib/journey-queue.mjs';
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -107,6 +108,13 @@ export async function onRequestGet({ request, env, data }) {
       `).all();
 
       return json({ ok: true, queue: results });
+    }
+
+    if (subRoute === 'journey-queue') {
+      // GET /api/staff/journey-queue — staff follow-up list and basic counts (#158 increment 4).
+      // Read-only projection; no free text or contact details; small counts withheld.
+      if (!queue.journeyEnabled(env)) return journeyOff();
+      return journeyResult(() => queue.readJourneyQueue(env.LEGACY_DB, getActor(request, env)));
     }
 
     if (subRoute === 'caregiver' && pathSegments.length === 5 && pathSegments[4] === 'journey') {

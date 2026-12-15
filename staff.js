@@ -1607,6 +1607,98 @@ async function submitJourneyForm(form, action, submitter) {
   }
 }
 
+// Caregiver journey, increment 4 (legacy-caregiver-hub#158): the staff follow-up list and
+// basic counts — a read-only projection served by GET /api/staff/journey-queue. The section
+// stays hidden when the site has CAREGIVER_JOURNEY off (404) or the read fails. Rows carry
+// no free text and no contact details: category codes, dates and first names only (SEC2
+// c7642746247 / r6356480796). Counts under five responses are withheld by the server.
+const QUEUE_HELPED_LABELS = {
+  not_at_all: 'Not at all', a_little: 'A little', somewhat: 'Somewhat', a_lot: 'A lot',
+  not_sure: 'Not sure', prefer_not: 'Prefer not to answer',
+};
+
+function queueCount(value) {
+  return value && value.suppressed ? 'fewer than 5 — withheld' : String(value?.value ?? '—');
+}
+
+// "N of M who answered that question" — M is the count of rows that actually answered the
+// helped question (skipped and per-question "Prefer not to answer" excluded server-side).
+function helpedQueueText(metric) {
+  if (!metric || metric.suppressed) return 'fewer than 5 — withheld';
+  return `${metric.value ?? '—'} of ${metric.of ?? '—'} who answered that question`;
+}
+
+function renderJourneyQueue(data) {
+  const c = data.counts || {};
+  const needs = c.needs || {};
+  const followups = c.followups || {};
+  const feedback = c.feedback || {};
+  const rows = (data.queue || []).map((row) => {
+    const name = row.caregiver_first_name || 'Caregiver';
+    const open = `<button type="button" class="btn btn-sm btn-outline" data-action="view-caregiver" data-caregiver-id="${escapeHtml(row.caregiver_id)}">Open</button>`;
+    let what;
+    let flag;
+    let when;
+    if (row.kind === 'task') {
+      what = `Follow-up${row.task_kind ? `: ${escapeHtml(row.task_kind)}` : ''}`;
+      flag = [row.overdue ? 'Overdue' : null, row.due_soon ? 'Due soon' : null, row.unassigned ? 'Unassigned' : null]
+        .filter(Boolean).join(' · ') || 'Open';
+      when = row.due ? `due ${escapeHtml(row.due)}` : `opened ${escapeHtml(String(row.created_at || '').slice(0, 10))}`;
+    } else {
+      const parts = [];
+      if (row.low_helped) parts.push(`helped: ${escapeHtml(QUEUE_HELPED_LABELS[row.helped] || row.helped || 'not recorded')}`);
+      else if (row.helped) parts.push(`helped: ${escapeHtml(QUEUE_HELPED_LABELS[row.helped] || row.helped)}`);
+      if (row.next_need_type) parts.push(`asked for ${escapeHtml(JOURNEY_NEED_LABELS[row.next_need_type] || row.next_need_type)}`);
+      what = `Feedback${parts.length ? ` — ${parts.join('; ')}` : ''}`;
+      flag = row.respondent === 'caregiver_portal' ? 'From the portal' : 'Recorded by staff';
+      when = `answered ${escapeHtml(String(row.created_at || '').slice(0, 10))}`;
+    }
+    return `<tr>
+      <td data-label="Caregiver">${escapeHtml(name)} ${open}</td>
+      <td data-label="Item">${what}</td>
+      <td data-label="Flag">${flag}</td>
+      <td data-label="When">${when}</td>
+    </tr>`;
+  }).join('');
+  const empty = `<tr><td colspan="4" class="muted small">Nothing needs follow-up right now.</td></tr>`;
+  return `<h2>Follow-up list and counts</h2>
+    <p class="small muted">${escapeHtml(data.coverage?.note || '')}</p>
+    <div class="record-form-panel">
+      <h3>Counts</h3>
+      <ul class="small">
+        <li>Open needs: ${escapeHtml(String(needs.open ?? 0))} of ${escapeHtml(String(needs.total ?? 0))} recorded (${escapeHtml(String(needs.caregivers ?? 0))} caregivers)</li>
+        <li>Support received: ${escapeHtml(String(c.services_received ?? 0))}</li>
+        <li>Follow-ups open: ${escapeHtml(String(followups.open ?? 0))} — overdue ${escapeHtml(String(followups.overdue ?? 0))}, unassigned ${escapeHtml(String(followups.unassigned ?? 0))}</li>
+        <li>Feedback: ${escapeHtml(String(feedback.answered ?? 0))} answered, ${escapeHtml(String(feedback.declined ?? 0))} declined, ${escapeHtml(String(feedback.not_asked ?? 0))} not asked, ${escapeHtml(String(feedback.unanswered ?? 0))} not yet answered</li>
+        <li>Said it helped (somewhat or a lot): ${escapeHtml(helpedQueueText(feedback.helped_somewhat_or_lot))}</li>
+        <li>Asked for another kind of support: ${escapeHtml(queueCount(feedback.requested_next_need))}</li>
+        <li>Median days to first support: ${escapeHtml(queueCount(c.days_to_first_support))}</li>
+      </ul>
+    </div>
+    <h3>Needs attention</h3>
+    <div class="table-wrap"><table class="data-table">
+      <thead><tr><th>Caregiver</th><th>Item</th><th>Flag</th><th>When</th></tr></thead>
+      <tbody>${rows || empty}</tbody>
+    </table></div>`;
+}
+
+async function loadJourneyQueue() {
+  const section = document.getElementById('staffJourneyQueue');
+  if (!section) return;
+  let res;
+  let data;
+  try {
+    res = await fetch('/api/staff/journey-queue');
+    data = await res.json().catch(() => ({}));
+  } catch {
+    section.hidden = true;
+    return;
+  }
+  if (!res || !res.ok || !data.ok) { section.hidden = true; return; }
+  section.hidden = false;
+  section.innerHTML = renderJourneyQueue(data);
+}
+
 async function loadEvents() {
   const count = document.getElementById('eventsCount');
   try {
@@ -2228,6 +2320,7 @@ document.addEventListener('DOMContentLoaded', function () {
   void initWebJobFeature();
   initStaffChatTargets();
   loadStaffConsole();
+  void loadJourneyQueue();
   const chatInput = document.getElementById('chatInput');
   if (chatInput) {
     chatInput.addEventListener('keydown', function (e) {

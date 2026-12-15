@@ -312,3 +312,78 @@ test('a feedback failure shows the honest banner without losing the form', async
   const banner = section.querySelector('.journey-error');
   assert.match(banner.textContent, /already recorded/);
 });
+
+// Caregiver journey increment 4 (#158): the page-level follow-up list and counts.
+const queueData = (extra = {}) => ({
+  ok: true,
+  generated_at: '2026-12-15T18:00:00Z',
+  queue: [
+    { kind: 'task', id: 601, caregiver_id: 'cg1', caregiver_first_name: '<b>Fictional</b>',
+      task_kind: 'support_request', due: '2020-01-01', overdue: true, due_soon: false,
+      unassigned: true, need_id: 501, created_at: '2026-12-03 09:00:00' },
+    { kind: 'feedback', id: 701, caregiver_id: 'cg2', caregiver_first_name: 'Synthetic',
+      service_kind: 'delivery', service_id: 9, service_at: '2026-12-11',
+      helped: 'a_little', low_helped: true, next_need_type: 'respite',
+      respondent: 'caregiver_portal', created_at: '2026-12-12 10:00:00' },
+  ],
+  counts: {
+    needs: { open: 1, total: 2, caregivers: 1 },
+    services_received: 3,
+    followups: { open: 2, overdue: 1, unassigned: 1 },
+    feedback: {
+      services_with_feedback: 3, services_eligible: 3, answered: 5, declined: 1, not_asked: 0,
+      unanswered: 0,
+      helped_somewhat_or_lot: { value: 4, suppressed: false, base: 5, of: 5 },
+      helped_other_or_unsure: { value: 1, suppressed: false, base: 5 },
+      requested_next_need: { value: 4, suppressed: false, base: 5 },
+    },
+    days_to_first_support: { value: 12, suppressed: false, base: 6 },
+  },
+  coverage: { note: 'Counts cover non-archived caregivers only.', feedback_window: 'all' },
+  ...extra,
+});
+
+function queuePage(response) {
+  const { w } = page([response]);
+  // staff.html already carries the hidden #staffJourneyQueue section.
+  const section = w.document.getElementById('staffJourneyQueue');
+  assert.ok(section, 'staff.html has the journey queue section');
+  return { w, section };
+}
+
+test('the follow-up queue stays hidden when the journey is off', async () => {
+  const { w, section } = queuePage([404, { ok: false, error: 'not found' }]);
+  await w.loadJourneyQueue();
+  assert.equal(section.hidden, true);
+  assert.equal(section.innerHTML, '');
+});
+
+test('the follow-up queue renders escaped rows, flags and counts', async () => {
+  const { w, section } = queuePage([200, queueData({
+    counts: { ...queueData().counts,
+      feedback: { ...queueData().counts.feedback,
+        helped_somewhat_or_lot: { value: null, suppressed: true, base: 2, of: 2 } } } })]);
+  await w.loadJourneyQueue();
+  assert.equal(section.hidden, false);
+  assert.match(section.innerHTML, /&lt;b&gt;Fictional&lt;\/b&gt;/);
+  assert.equal(section.querySelector('b'), null);
+  const open = section.querySelector('[data-action="view-caregiver"][data-caregiver-id="cg1"]');
+  assert.ok(open, 'each row links to the caregiver record');
+  assert.match(section.textContent, /Overdue · Unassigned/);
+  assert.match(section.textContent, /helped: A little; asked for Respite and time away/);
+  assert.match(section.textContent, /From the portal/);
+  assert.match(section.textContent, /fewer than 5 — withheld/);
+  assert.match(section.textContent, /Median days to first support: 12/);
+});
+
+test('the helped count renders as N of M who answered that question', async () => {
+  const { w, section } = queuePage([200, queueData()]);
+  await w.loadJourneyQueue();
+  assert.match(section.textContent, /Said it helped \(somewhat or a lot\): 4 of 5 who answered that question/);
+});
+
+test('an empty queue says so plainly', async () => {
+  const { w, section } = queuePage([200, queueData({ queue: [] })]);
+  await w.loadJourneyQueue();
+  assert.match(section.textContent, /Nothing needs follow-up right now/);
+});
