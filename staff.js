@@ -1300,7 +1300,7 @@ function renderCaregiverTimeline(data) {
     const need = entry.need_label ? ` · for ${escapeHtml(entry.need_label)}` : '';
     const reg = entry.registration
       ? ` · ${escapeHtml(entry.registration.title)}${entry.registration.starts_at ? ` (${escapeHtml(formatContactTime(entry.registration.starts_at))})` : ''}` : '';
-    const detail = entry.kind === 'delivery' && entry.evidence_ref && !String(entry.evidence_ref).startsWith('auto:')
+    const detail = entry.kind === 'delivery' && entry.evidence_ref && !/^auto:/i.test(String(entry.evidence_ref))
       ? ` · ref ${escapeHtml(entry.evidence_ref)}` : '';
     const respite = /respite/i.test(entry.service_type || '') || /respite/i.test(entry.registration?.type || '');
     const minutes = entry.minutes ? ` · ${escapeHtml(entry.minutes)} min recorded`

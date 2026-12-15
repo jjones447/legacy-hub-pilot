@@ -14,6 +14,8 @@ Nothing changes until both gates below are passed, in this order.
   - `POST /api/staff/caregiver/:id/recommendations` `{ request_id, service_type, need_id?, source }`
   - `POST /api/staff/recommendation/:id/state` `{ state, reason?, registration_id?, revision }`
   - `POST /api/staff/caregiver/:id/deliveries` `{ request_id, service_type, occurred_at, evidence_source, evidence_ref?, need_id? }`
+    (`evidence_ref` is optional; staff-entered refs beginning `auto:` are refused, and a staff
+    ref is audited as length + SHA-256 only)
   - `POST /api/staff/delivery/:id/correct` `{ occurred_at?, service_type?, need_id?, reason, revision }`
 
 ## Rules the code enforces
@@ -22,9 +24,11 @@ Nothing changes until both gates below are passed, in this order.
   `attended` reads as received, `registered` as scheduled, `no_show` as no-show, and `cancelled`
   never appears as support received.
 - **No double counting:** a recommendation that links a `registration_id` folds that registration
-  into its own entry; `evidence_ref` is UNIQUE so a retried or duplicated delivery is refused,
-  never counted twice (a blank ref stores an `auto:<request_id>` dedupe key); a retried create
-  with the same `request_id` is one row.
+  into its own entry; `(caregiver_id, evidence_ref)` is UNIQUE so a retried or duplicated
+  delivery for the same caregiver is refused, never counted twice, while the same reference may
+  serve different caregivers (a blank ref stores an `auto:<request_id>` dedupe key, and
+  staff-entered `auto:` refs are refused so auto keys can never hide a real reference); a
+  retried create with the same `request_id` is one row.
 - **A recommendation never asserts delivery.** Only an attended registration or a
   `support_delivery` row is received evidence. `declined` and `withdrawn` need a reason.
 - **Respite hours stay unknown:** `minutes` is NULL and is not writable through the correction

@@ -289,7 +289,13 @@ export async function recordDelivery(db, actorEmail, caregiverId, input) {
   }
   const evidenceRef = boundedText(input?.evidence_ref, 120);
   if (evidenceRef.error) return fail(400, 'Keep the reference to 120 characters or fewer.');
+  if (evidenceRef.value !== null && /^auto:/i.test(evidenceRef.value)) {
+    return fail(400, 'Choose a different reference.');
+  }
   const ref = evidenceRef.value ?? `auto:${requestId}`;
+  // Auto keys are system-generated (user 'auto:' input is refused above), so only a
+  // staff-entered ref is digested in audit; the auto key stays readable for dedupe review.
+  const refAudit = ref.startsWith('auto:') ? ref : await textDigest(ref);
   const need = await needFor(db, caregiverId, input?.need_id ?? null);
   if (need.error) return fail(400, 'That need does not belong to this caregiver.');
   const key = `staff:${caregiverId}:del:${requestId}`;
@@ -322,7 +328,7 @@ export async function recordDelivery(db, actorEmail, caregiverId, input) {
         FROM support_delivery WHERE create_key = ? AND changes() = 1`)
         .bind(actor, JSON.stringify({ caregiver_id: caregiverId, service_type: service.value,
           occurred_at: occurredAt, evidence_source: input.evidence_source,
-          evidence_ref: ref, need_id: need.need_id, minutes: null }), key),
+          evidence_ref: refAudit, need_id: need.need_id, minutes: null }), key),
     ]);
     if (!insert.meta.changes) {
       if (!(await staffActive(db, actor))) return fail(403, 'staff_inactive');
