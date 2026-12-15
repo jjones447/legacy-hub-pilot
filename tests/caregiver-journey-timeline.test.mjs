@@ -209,6 +209,31 @@ test('a blank delivery reference stores an auto dedupe key; the field stays opti
   assert.equal(other.status, 201);
   assert.equal(other.delivery.evidence_ref, 'auto:req_del_0101');
   assert.equal(count('support_delivery'), 2);
+  const audit = raw.prepare(`SELECT after_json FROM audit_log WHERE action = 'journey.delivery.record'
+    ORDER BY rowid DESC LIMIT 1`).get();
+  assert.match(audit.after_json, /auto:req_del_0101/, 'system auto keys stay readable in audit');
+});
+
+test('evidence_ref dedupes per caregiver, auto: input is refused, and audit digests staff refs', async () => {
+  assert.equal((await timeline.recordDelivery(db, STAFF, 'cg1', delivery())).status, 201);
+  const otherCaregiver = await timeline.recordDelivery(db, STAFF, 'cg2',
+    delivery({ request_id: 'req_del_0200' }));
+  assert.equal(otherCaregiver.status, 201, 'the same ref may serve a different caregiver');
+  assert.equal(count('support_delivery'), 2);
+  const autoRef = await timeline.recordDelivery(db, STAFF, 'cg1',
+    delivery({ request_id: 'req_del_0201', evidence_ref: 'auto:forged' }));
+  assert.equal(autoRef.error, 'Choose a different reference.');
+  const autoRefCase = await timeline.recordDelivery(db, STAFF, 'cg1',
+    delivery({ request_id: 'req_del_0202', evidence_ref: 'AUTO:forged' }));
+  assert.equal(autoRefCase.error, 'Choose a different reference.');
+  const audits = raw.prepare(`SELECT after_json FROM audit_log WHERE action = 'journey.delivery.record'`).all();
+  for (const row of audits) {
+    assert.doesNotMatch(row.after_json, /visit-log-77/, 'staff-entered refs are digested, never clear text');
+    const parsed = JSON.parse(row.after_json);
+    if (parsed.evidence_ref && typeof parsed.evidence_ref === 'object') {
+      assert.match(parsed.evidence_ref.sha256, /^[0-9a-f]{64}$/);
+    }
+  }
 });
 
 test('delivery correction is compare-and-swap with a required reason; minutes is not writable', async () => {
