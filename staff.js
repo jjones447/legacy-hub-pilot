@@ -1204,8 +1204,8 @@ const JOURNEY_NEED_LABELS = {
 };
 const JOURNEY_STATE_LABELS = { open: 'Open', in_progress: 'In progress', met: 'Met', closed_by_choice: 'Closed by choice' };
 const JOURNEY_SOURCE_LABELS = {
-  caregiver_portal: 'caregiver (portal)', staff_phone: 'Staff, by phone', staff_in_person: 'Staff, in person',
-  staff_other: 'Staff, other', intake_import: 'imported, unconfirmed',
+  caregiver_portal: 'Caregiver portal', staff_phone: 'Staff, by phone', staff_in_person: 'Staff, in person',
+  staff_other: 'Staff, other', intake_import: 'Imported (unconfirmed)',
 };
 const JOURNEY_ERRORS = {
   stale_revision: 'Someone else saved this first. The section has been reloaded; check it and try again.',
@@ -1238,6 +1238,125 @@ async function loadCaregiverJourney(caregiverId, epoch) {
   }
   section.dataset.caregiverId = caregiverId;
   section.innerHTML = renderCaregiverJourney(data);
+  void loadCaregiverTimeline(caregiverId, epoch);
+}
+
+// Caregiver journey, increment 2 (#158): staff-only support timeline — recommended,
+// scheduled and received — projected from recommendations, deliveries and registrations.
+// Hidden with the rest of the journey when CAREGIVER_JOURNEY is off.
+const TIMELINE_STATE_LABELS = {
+  recommended: 'Recommended', scheduled: 'Scheduled', received: 'Received',
+  no_show: 'No-show', declined: 'Declined', withdrawn: 'Withdrawn',
+};
+const TIMELINE_SOURCE_LABELS = {
+  staff_phone: 'Staff, by phone', staff_in_person: 'Staff, in person', staff_other: 'Staff, other',
+  caregiver_portal: 'Caregiver portal', intake_import: 'Imported (unconfirmed)',
+  referral_confirmed: 'Confirmed referral', other: 'Other', registration: 'Registration',
+};
+const TIMELINE_ERRORS = {
+  ...JOURNEY_ERRORS,
+  delivery_already_recorded: 'This delivery is already recorded.',
+  registration_not_found: 'That registration does not belong to this caregiver.',
+  need_not_found: 'That need does not belong to this caregiver.',
+};
+
+async function loadCaregiverTimeline(caregiverId, epoch) {
+  const host = document.getElementById('caregiverTimeline');
+  if (!host) return;
+  let res;
+  let data;
+  try {
+    res = await fetch(`/api/staff/caregiver/${encodeURIComponent(caregiverId)}/timeline`);
+    data = await res.json().catch(() => ({}));
+  } catch {
+    data = {};
+  }
+  if (epoch !== caregiverDetailEpoch) return;
+  if (!res || !res.ok || !data.ok) {
+    host.innerHTML = '<p class="small muted">The support timeline could not be loaded.</p>';
+    return;
+  }
+  if (data.archived) { host.innerHTML = ''; return; }
+  host.innerHTML = renderCaregiverTimeline(data);
+}
+
+function timelineNeedOptions(needs, selected) {
+  return '<option value="">No linked need</option>' + (needs || []).map((n) =>
+    `<option value="${escapeHtml(n.id)}"${n.id === selected ? ' selected' : ''}>${escapeHtml(journeyNeedName(n))}</option>`).join('');
+}
+
+function renderCaregiverTimeline(data) {
+  const registrations = [];
+  const seen = new Set();
+  for (const entry of data.entries || []) {
+    const reg = entry.registration;
+    if (reg && !seen.has(reg.id)) { seen.add(reg.id); registrations.push(reg); }
+  }
+  const regOptions = (selected) => '<option value="">No linked registration</option>' + registrations.map((r) =>
+    `<option value="${escapeHtml(r.id)}"${r.id === selected ? ' selected' : ''}>${escapeHtml(r.title)} — ${escapeHtml(r.starts_at || '')}</option>`).join('');
+
+  const rows = (data.entries || []).map((entry) => {
+    const when = entry.at ? escapeHtml(formatContactTime(entry.at)) : '';
+    const need = entry.need_label ? ` · for ${escapeHtml(entry.need_label)}` : '';
+    const reg = entry.registration
+      ? ` · ${escapeHtml(entry.registration.title)}${entry.registration.starts_at ? ` (${escapeHtml(formatContactTime(entry.registration.starts_at))})` : ''}` : '';
+    const detail = entry.kind === 'delivery' && entry.evidence_ref && !String(entry.evidence_ref).startsWith('auto:')
+      ? ` · ref ${escapeHtml(entry.evidence_ref)}` : '';
+    const respite = /respite/i.test(entry.service_type || '') || /respite/i.test(entry.registration?.type || '');
+    const minutes = entry.minutes ? ` · ${escapeHtml(entry.minutes)} min recorded`
+      : (respite ? ' · Respite hours: not recorded yet' : '');
+    let controls = '';
+    if (entry.kind === 'recommendation' && ['recommended', 'scheduled'].includes(entry.state)) {
+      controls = `<form data-action="journey-rec-state" data-rec-id="${escapeHtml(entry.id.slice(4))}" data-revision="${escapeHtml(entry.revision)}" class="form-row-compact mt-4">
+        <label class="form-label-small">Change to
+          <select name="state" class="form-input-compact">${journeyOptions(TIMELINE_STATE_LABELS, '', ['recommended'])}</select></label>
+        <label class="form-label-small">Linked registration <select name="registration_id" class="form-input-compact">${regOptions(entry.registration?.id)}</select></label>
+        <label class="form-label-small">Reason (needed for declined or withdrawn)
+          <input type="text" name="reason" maxlength="500" class="form-input-compact"></label>
+        <button type="submit" class="btn btn-sm btn-outline">Save</button>
+      </form>`;
+    } else if (entry.kind === 'delivery') {
+      controls = `<form data-action="journey-del-correct" data-delivery-id="${escapeHtml(entry.id.slice(4))}" data-revision="${escapeHtml(entry.revision)}" class="form-row-compact mt-4">
+        <label class="form-label-small">Corrected date <input type="date" name="occurred_at" class="form-input-compact" value="${escapeHtml(String(entry.at || '').slice(0, 10))}"></label>
+        <label class="form-label-small">Reason <input type="text" name="reason" maxlength="500" class="form-input-compact" required></label>
+        <button type="submit" class="btn btn-sm btn-outline">Correct</button>
+      </form>`;
+    }
+    return `<div class="note-row">
+      <div><strong>${escapeHtml(entry.service_type)}</strong>
+        <span class="badge ${entry.state === 'received' ? 'badge-outline' : 'badge-amber'}">${escapeHtml(TIMELINE_STATE_LABELS[entry.state] || entry.state)}</span>
+        <span class="small muted">${when} · ${escapeHtml(TIMELINE_SOURCE_LABELS[entry.source] || entry.source || '')}${need}${reg}${detail}${minutes}</span>
+        ${controls}</div></div>`;
+  }).join('') || '<p class="small muted">No support timeline entries yet. Use Recommend support to add the first step.</p>';
+
+  const recommend = `<details class="mt-8">
+    <summary class="cursor-pointer note-section-summary"><strong>Recommend support</strong></summary>
+    <form data-action="journey-rec-create" class="record-form-panel">
+      <div class="form-row-compact">
+        <label class="form-label-small">Support <input type="text" name="service_type" maxlength="120" required class="form-input-compact"></label>
+        <label class="form-label-small">For need <select name="need_id" class="form-input-compact">${timelineNeedOptions(data.needs)}</select></label>
+        <label class="form-label-small">How it was shared <select name="source" class="form-input-compact">${journeyOptions(TIMELINE_SOURCE_LABELS, 'staff_phone', ['caregiver_portal', 'intake_import', 'referral_confirmed', 'other', 'registration'])}</select></label>
+      </div>
+      <button type="submit" class="btn btn-sm btn-plum">Add recommendation</button>
+    </form></details>`;
+
+  const deliver = `<details class="mt-8">
+    <summary class="cursor-pointer note-section-summary"><strong>Record support received</strong></summary>
+    <form data-action="journey-del-create" class="record-form-panel">
+      <div class="form-row-compact">
+        <label class="form-label-small">Support <input type="text" name="service_type" maxlength="120" required class="form-input-compact"></label>
+        <label class="form-label-small">Received on <input type="date" name="occurred_at" required class="form-input-compact"></label>
+        <label class="form-label-small">Known by <select name="evidence_source" class="form-input-compact">${journeyOptions(TIMELINE_SOURCE_LABELS, 'staff_in_person', ['caregiver_portal', 'intake_import', 'staff_other', 'registration'])}</select></label>
+      </div>
+      <div class="form-row-compact">
+        <label class="form-label-small">Reference (optional) <input type="text" name="evidence_ref" maxlength="120" class="form-input-compact" placeholder="e.g. session log or referral id"></label>
+        <label class="form-label-small">For need <select name="need_id" class="form-input-compact">${timelineNeedOptions(data.needs)}</select></label>
+      </div>
+      <button type="submit" class="btn btn-sm btn-plum">Record delivery</button>
+    </form></details>`;
+
+  return `<div class="journey-error alert-inline-banner form-error-banner d-none" role="alert"></div>
+    <div class="mt-8">${rows}</div>${recommend}${deliver}`;
 }
 
 function journeyOptions(labels, selected, skip = []) {
@@ -1313,7 +1432,8 @@ function renderCaregiverJourney(data) {
   return `<h3 id="caregiverJourneyHeading">Support needs and next steps</h3>
     <div class="journey-error alert-inline-banner form-error-banner d-none" role="alert"></div>
     <div class="mt-8">${needs}</div>${add}
-    <h4 class="mt-14">Next steps</h4><div class="mt-8">${tasks}</div>`;
+    <h4 class="mt-14">Next steps</h4><div class="mt-8">${tasks}</div>
+    <h4 class="mt-14">Support timeline</h4><div id="caregiverTimeline" class="mt-8"></div>`;
 }
 
 async function submitJourneyForm(form, action, submitter) {
@@ -1337,6 +1457,22 @@ async function submitJourneyForm(form, action, submitter) {
   } else if (action === 'journey-task-plan') {
     url = `/api/staff/followup/${encodeURIComponent(form.dataset.taskId)}/plan`;
     body = { assignee: values.assignee || null, need_id: values.need_id ? Number(values.need_id) : null, revision };
+  } else if (action === 'journey-rec-create') {
+    url = `/api/staff/caregiver/${encodeURIComponent(caregiverId)}/recommendations`;
+    body = { request_id: form.dataset.requestId || (form.dataset.requestId = `rec_${crypto.randomUUID().replaceAll('-', '')}`),
+      service_type: values.service_type, need_id: values.need_id ? Number(values.need_id) : null, source: values.source };
+  } else if (action === 'journey-rec-state') {
+    url = `/api/staff/recommendation/${encodeURIComponent(form.dataset.recId)}/state`;
+    body = { state: values.state, reason: values.reason || null,
+      registration_id: values.registration_id ? Number(values.registration_id) : null, revision };
+  } else if (action === 'journey-del-create') {
+    url = `/api/staff/caregiver/${encodeURIComponent(caregiverId)}/deliveries`;
+    body = { request_id: form.dataset.requestId || (form.dataset.requestId = `del_${crypto.randomUUID().replaceAll('-', '')}`),
+      service_type: values.service_type, occurred_at: values.occurred_at, evidence_source: values.evidence_source,
+      evidence_ref: values.evidence_ref, need_id: values.need_id ? Number(values.need_id) : null };
+  } else if (action === 'journey-del-correct') {
+    url = `/api/staff/delivery/${encodeURIComponent(form.dataset.deliveryId)}/correct`;
+    body = { occurred_at: values.occurred_at || undefined, reason: values.reason || null, revision };
   } else if (action === 'journey-task-close') {
     url = `/api/staff/followup/${encodeURIComponent(form.dataset.taskId)}/close`;
     body = { status: submitter?.value === 'dismissed' ? 'dismissed' : 'done', reason: values.reason || null, revision };
@@ -1361,7 +1497,7 @@ async function submitJourneyForm(form, action, submitter) {
   if (!data.ok && data.error !== 'no_change') {
     const banner = document.querySelector('#caregiverJourney .journey-error');
     if (banner) {
-      banner.textContent = JOURNEY_ERRORS[data.error] || data.error || 'Could not save. Try again.';
+      banner.textContent = TIMELINE_ERRORS[data.error] || data.error || 'Could not save. Try again.';
       banner.classList.remove('d-none');
     }
   }
