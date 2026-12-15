@@ -1258,7 +1258,22 @@ const TIMELINE_ERRORS = {
   delivery_already_recorded: 'This delivery is already recorded.',
   registration_not_found: 'That registration does not belong to this caregiver.',
   need_not_found: 'That need does not belong to this caregiver.',
+  feedback_already_recorded: 'Feedback is already recorded for this support.',
+  idempotency_conflict: 'This request id was already used for different content.',
 };
+// Caregiver journey, increment 3 (#158): the brief optional feedback question. Staff record
+// a verbatim phone/in-person answer; the caregiver's own portal answers show read-only.
+const FEEDBACK_SCALE_LABELS = {
+  not_at_all: 'Not at all', a_little: 'A little', somewhat: 'Somewhat',
+  a_lot: 'A lot', not_sure: 'Not sure', prefer_not: 'Prefer not to answer',
+};
+const FEEDBACK_STATUS_LABELS = { answered: 'Answered', declined: 'Declined', not_asked: 'Not asked' };
+const FEEDBACK_QUESTIONS = [
+  ['helped', 'Did this support help with the concern they brought to Legacy?'],
+  ['equipped', 'Do they feel better equipped to care?'],
+  ['supported', 'Did they feel less overwhelmed or more supported?'],
+];
+const FEEDBACK_COMMENT_HELP = 'Please don\'t include medical details or other people\'s names.';
 
 async function loadCaregiverTimeline(caregiverId, epoch) {
   const host = document.getElementById('caregiverTimeline');
@@ -1277,7 +1292,18 @@ async function loadCaregiverTimeline(caregiverId, epoch) {
     return;
   }
   if (data.archived) { host.innerHTML = ''; return; }
-  host.innerHTML = renderCaregiverTimeline(data);
+  let feedbackRows = [];
+  let feedbackFailed = false;
+  try {
+    const fres = await fetch(`/api/staff/caregiver/${encodeURIComponent(caregiverId)}/feedback`);
+    const fdata = await fres.json().catch(() => ({}));
+    if (fres.ok && fdata.ok) feedbackRows = fdata.feedback || [];
+    else feedbackFailed = true;
+  } catch {
+    feedbackFailed = true;
+  }
+  if (epoch !== caregiverDetailEpoch) return;
+  host.innerHTML = renderCaregiverTimeline(data, feedbackRows, feedbackFailed);
 }
 
 function timelineNeedOptions(needs, selected) {
@@ -1285,7 +1311,64 @@ function timelineNeedOptions(needs, selected) {
     `<option value="${escapeHtml(n.id)}"${n.id === selected ? ' selected' : ''}>${escapeHtml(journeyNeedName(n))}</option>`).join('');
 }
 
-function renderCaregiverTimeline(data) {
+function feedbackServiceKey(entry) {
+  if (entry.kind === 'delivery') return `delivery:${entry.id.slice(4)}`;
+  if (entry.kind === 'event') return `registration:${entry.id.slice(4)}`;
+  return null;
+}
+
+function feedbackScaleSelect(name, selected) {
+  return `<select name="${name}" class="form-input-compact">${journeyOptions(FEEDBACK_SCALE_LABELS, selected || '')}</select>`;
+}
+
+function renderFeedbackBlock(entry, fb) {
+  const key = feedbackServiceKey(entry);
+  if (!key || entry.state !== 'received') return '';
+  const [kind, serviceId] = key.split(':');
+  const head = '<h5 class="mt-10 mb-4">How did it go?</h5>';
+  if (fb) {
+    const answers = FEEDBACK_QUESTIONS.map(([k, q]) => fb[k]
+      ? `<div class="small"><strong>${escapeHtml(q)}</strong> ${escapeHtml(FEEDBACK_SCALE_LABELS[fb[k]] || fb[k])}</div>` : '').join('');
+    const meta = `<div class="small muted">${escapeHtml(FEEDBACK_STATUS_LABELS[fb.status] || fb.status)}`
+      + `${fb.respondent === 'caregiver_portal' ? ' · caregiver (portal)' : ' · Staff-recorded verbatim'}`
+      + `${fb.comment ? ` · “${escapeHtml(fb.comment)}”` : ''}`
+      + `${fb.next_need_type ? ` · next need: ${escapeHtml(JOURNEY_NEED_LABELS[fb.next_need_type] || fb.next_need_type)}` : ''}</div>`;
+    const revise = fb.respondent === 'staff_recorded_verbatim' ? `<details class="mt-4">
+      <summary class="small cursor-pointer">Correct this answer</summary>
+      <form data-action="journey-feedback-revise" data-feedback-id="${escapeHtml(fb.id)}" data-revision="${escapeHtml(fb.revision)}" class="record-form-panel mt-4">
+        <div class="form-row-compact">
+          <label class="form-label-small">Answer <select name="status" class="form-input-compact">${journeyOptions(FEEDBACK_STATUS_LABELS, fb.status)}</select></label>
+        </div>
+        <div class="form-row-compact">
+          ${FEEDBACK_QUESTIONS.map(([k, q]) => `<label class="form-label-small">${escapeHtml(q)} ${feedbackScaleSelect(k, fb[k])}</label>`).join('')}
+        </div>
+        <label class="form-label-small">Comment (optional, ${escapeHtml(FEEDBACK_COMMENT_HELP)})
+          <input type="text" name="comment" maxlength="500" class="form-input-compact" value="${escapeHtml(fb.comment || '')}"></label>
+        <label class="form-label-small">Next need (optional)
+          <select name="next_need_type" class="form-input-compact"><option value="">No next need</option>${journeyOptions(JOURNEY_NEED_LABELS, fb.next_need_type)}</select></label>
+        <button type="submit" class="btn btn-sm btn-outline">Save correction</button>
+      </form></details>` : '';
+    return `${head}<div class="note-row"><div>${answers}${meta}${revise}</div></div>`;
+  }
+  return `${head}<details>
+    <summary class="small cursor-pointer">Record the caregiver's answer (verbatim)</summary>
+    <form data-action="journey-feedback-create" data-service-kind="${escapeHtml(kind)}" data-service-id="${escapeHtml(serviceId)}" class="record-form-panel mt-4">
+      <div class="form-row-compact">
+        <label class="form-label-small">Answer <select name="status" class="form-input-compact">${journeyOptions(FEEDBACK_STATUS_LABELS, 'answered')}</select></label>
+      </div>
+      <div class="form-row-compact">
+        ${FEEDBACK_QUESTIONS.map(([k, q]) => `<label class="form-label-small">${escapeHtml(q)} ${feedbackScaleSelect(k)}</label>`).join('')}
+      </div>
+      <label class="form-label-small">Comment (optional, ${escapeHtml(FEEDBACK_COMMENT_HELP)})
+        <input type="text" name="comment" maxlength="500" class="form-input-compact"></label>
+      <label class="form-label-small">Next need (optional)
+        <select name="next_need_type" class="form-input-compact"><option value="">No next need</option>${journeyOptions(JOURNEY_NEED_LABELS)}</select></label>
+      <button type="submit" class="btn btn-sm btn-plum">Save answer</button>
+    </form></details>`;
+}
+
+function renderCaregiverTimeline(data, feedbackRows = [], feedbackFailed = false) {
+  const feedbackByService = new Map((feedbackRows || []).map((f) => [`${f.service_kind}:${f.service_id}`, f]));
   const registrations = [];
   const seen = new Set();
   for (const entry of data.entries || []) {
@@ -1326,7 +1409,7 @@ function renderCaregiverTimeline(data) {
       <div><strong>${escapeHtml(entry.service_type)}</strong>
         <span class="badge ${entry.state === 'received' ? 'badge-outline' : 'badge-amber'}">${escapeHtml(TIMELINE_STATE_LABELS[entry.state] || entry.state)}</span>
         <span class="small muted">${when} · ${escapeHtml(TIMELINE_SOURCE_LABELS[entry.source] || entry.source || '')}${need}${reg}${detail}${minutes}</span>
-        ${controls}</div></div>`;
+        ${controls}${renderFeedbackBlock(entry, feedbackByService.get(feedbackServiceKey(entry)))}</div></div>`;
   }).join('') || '<p class="small muted">No support timeline entries yet. Use Recommend support to add the first step.</p>';
 
   const recommend = `<details class="mt-8">
@@ -1356,7 +1439,8 @@ function renderCaregiverTimeline(data) {
     </form></details>`;
 
   return `<div class="journey-error alert-inline-banner form-error-banner d-none" role="alert"></div>
-    <div class="mt-8">${rows}</div>${recommend}${deliver}`;
+    <div class="mt-8">${rows}</div>
+    ${feedbackFailed ? '<p class="small muted">Feedback answers could not be loaded.</p>' : ''}${recommend}${deliver}`;
 }
 
 function journeyOptions(labels, selected, skip = []) {
@@ -1473,6 +1557,25 @@ async function submitJourneyForm(form, action, submitter) {
   } else if (action === 'journey-del-correct') {
     url = `/api/staff/delivery/${encodeURIComponent(form.dataset.deliveryId)}/correct`;
     body = { occurred_at: values.occurred_at || undefined, reason: values.reason || null, revision };
+  } else if (action === 'journey-feedback-create' || action === 'journey-feedback-revise') {
+    const answered = values.status === 'answered';
+    const answers = {
+      status: values.status,
+      helped: answered ? values.helped : null,
+      equipped: answered ? values.equipped : null,
+      supported: answered ? values.supported : null,
+      comment: values.comment || null,
+      next_need_type: values.next_need_type || null,
+    };
+    const creating = action.endsWith('create');
+    if (creating) {
+      url = `/api/staff/caregiver/${encodeURIComponent(caregiverId)}/feedback`;
+      body = { request_id: form.dataset.requestId || (form.dataset.requestId = `fb_${crypto.randomUUID().replaceAll('-', '')}`),
+        service_kind: form.dataset.serviceKind, service_id: Number(form.dataset.serviceId), ...answers };
+    } else {
+      url = `/api/staff/feedback/${encodeURIComponent(form.dataset.feedbackId)}/revise`;
+      body = { feedback_id: Number(form.dataset.feedbackId), revision, ...answers };
+    }
   } else if (action === 'journey-task-close') {
     url = `/api/staff/followup/${encodeURIComponent(form.dataset.taskId)}/close`;
     body = { status: submitter?.value === 'dismissed' ? 'dismissed' : 'done', reason: values.reason || null, revision };

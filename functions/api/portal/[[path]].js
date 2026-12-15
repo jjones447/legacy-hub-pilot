@@ -12,6 +12,7 @@ import { loadCaregiverProfile, saveCaregiverProfile, validateProfilePatch, readP
 import { PROFILE_SECTIONS } from '../../_lib/caregiver-profile-fields.js';
 import { createOwnerSupportRequest, readOwnerSupportRequests } from '../../_lib/portal-support-request-store.mjs';
 import { supportRequestBoundary, readSupportRequestBody, supportRequestStatus } from '../../_lib/portal-support-request-http.mjs';
+import * as journeyFeedback from '../../_lib/journey-feedback.mjs';
 
 async function getHmacSha256(message, secret) {
   const enc = new TextEncoder();
@@ -480,6 +481,23 @@ export async function onRequestGet({ request, env }) {
       });
     }
 
+    if (action === 'journey-feedback') {
+      // GET /api/portal/journey-feedback -- the signed-in caregiver's own received services
+      // and their brief feedback answers (#158 increment 3). 404 unless CAREGIVER_JOURNEY=1.
+      if (!journeyFeedback.journeyEnabled(env)) return json({ ok: false, error: 'not_found' }, 404);
+      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      try {
+        const result = await journeyFeedback.readPortalFeedback(env.LEGACY_DB, caregiverId);
+        const { status, ...rest } = result;
+        return json(rest, status);
+      } catch (error) {
+        if (journeyFeedback.isJourneySchemaMissing(error)) return json({ ok: false, error: 'journey_unavailable' }, 503);
+        throw error;
+      }
+    }
+
     if (action === 'wellness') {
       // GET /api/portal/wellness -- the signed-in caregiver's own check-ins, whether one is due,
       // and the questions to ask.
@@ -535,7 +553,8 @@ export async function onRequestPost({ request, env, data }) {
     // Incremental browser-origin defense for known production POST actions.
     // Compare the literal serialized value, never parse/refine a supplied origin.
     // Actual header absence preserves transport compatibility, NOT CSRF closure.
-    if (action === 'login' || action === 'wellness' || action === 'logout') {
+    if (action === 'login' || action === 'wellness' || action === 'logout'
+        || action === 'journey-feedback' || action === 'journey-feedback-revise') {
       const origin = request.headers.get('Origin');
       if (origin !== null && (origin === 'null' || origin !== url.origin)) {
         return json({ ok: false, error: 'forbidden' }, 403);
@@ -722,6 +741,34 @@ export async function onRequestPost({ request, env, data }) {
       }
       const score = await recordCheckin(env.LEGACY_DB, caregiverId, checked.answers, checked.note);
       return json({ ok: true, score });
+    }
+
+    if (action === 'journey-feedback' || action === 'journey-feedback-revise') {
+      // POST /api/portal/journey-feedback[-revise] -- the signed-in caregiver's own brief
+      // feedback answer, or a compare-and-swap correction of it (#158 increment 3).
+      // 404 unless CAREGIVER_JOURNEY=1; the owner always comes from the verified session.
+      if (!journeyFeedback.journeyEnabled(env)) return json({ ok: false, error: 'not_found' }, 404);
+      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
+      if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return json({ ok: false, error: 'invalid_body' }, 400);
+      }
+      try {
+        const result = action === 'journey-feedback'
+          ? await journeyFeedback.createFeedback(env.LEGACY_DB, { actor: caregiverId, caregiverId,
+              respondent: 'caregiver_portal', input: body })
+          : await journeyFeedback.reviseFeedback(env.LEGACY_DB, { actor: caregiverId, caregiverId,
+              respondent: 'caregiver_portal', input: body });
+        const { status, ...rest } = result;
+        return json(rest, status);
+      } catch (error) {
+        if (journeyFeedback.isJourneySchemaMissing(error)) return json({ ok: false, error: 'journey_unavailable' }, 503);
+        throw error;
+      }
     }
 
     if (action === 'logout') {
