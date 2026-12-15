@@ -39,6 +39,13 @@ first inside each band.
   days from first need to first received support — are **withheld (`suppressed: true`,
   `value: null`) whenever their base is under 5**. The UI renders them as
   "fewer than 5 — withheld".
+- **"Said it helped" renders as "N of M who answered that question."** M counts only rows
+  that actually answered the helped question — skipped (null) partial answers and
+  per-question "Prefer not to answer" are excluded from both the numerator base and the
+  suppression floor (ct-2 c7744203150).
+- **Time to first support excludes negative pairs.** Need→first-support pairs where the
+  support predates the need (or cannot be parsed) are excluded from the median and counted
+  in `days_to_first_support.excluded`, noted in `coverage.note` — never clamped.
 - `coverage.note` states the rules in words: non-archived caregivers only; unanswered,
   declined and not-asked services are never counted as negative feedback; counts under
   five responses are withheld.

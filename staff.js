@@ -1621,6 +1621,13 @@ function queueCount(value) {
   return value && value.suppressed ? 'fewer than 5 — withheld' : String(value?.value ?? '—');
 }
 
+// "N of M who answered that question" — M is the count of rows that actually answered the
+// helped question (skipped and per-question "Prefer not to answer" excluded server-side).
+function helpedQueueText(metric) {
+  if (!metric || metric.suppressed) return 'fewer than 5 — withheld';
+  return `${metric.value ?? '—'} of ${metric.of ?? '—'} who answered that question`;
+}
+
 function renderJourneyQueue(data) {
   const c = data.counts || {};
   const needs = c.needs || {};
@@ -1663,7 +1670,7 @@ function renderJourneyQueue(data) {
         <li>Support received: ${escapeHtml(String(c.services_received ?? 0))}</li>
         <li>Follow-ups open: ${escapeHtml(String(followups.open ?? 0))} — overdue ${escapeHtml(String(followups.overdue ?? 0))}, unassigned ${escapeHtml(String(followups.unassigned ?? 0))}</li>
         <li>Feedback: ${escapeHtml(String(feedback.answered ?? 0))} answered, ${escapeHtml(String(feedback.declined ?? 0))} declined, ${escapeHtml(String(feedback.not_asked ?? 0))} not asked, ${escapeHtml(String(feedback.unanswered ?? 0))} not yet answered</li>
-        <li>Said it helped (somewhat or a lot): ${escapeHtml(queueCount(feedback.helped_somewhat_or_lot))}</li>
+        <li>Said it helped (somewhat or a lot): ${escapeHtml(helpedQueueText(feedback.helped_somewhat_or_lot))}</li>
         <li>Asked for another kind of support: ${escapeHtml(queueCount(feedback.requested_next_need))}</li>
         <li>Median days to first support: ${escapeHtml(queueCount(c.days_to_first_support))}</li>
       </ul>

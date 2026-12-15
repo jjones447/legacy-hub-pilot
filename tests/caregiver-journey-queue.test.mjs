@@ -63,7 +63,8 @@ function setup({ migrate = true } = {}) {
     raw.exec(`INSERT INTO caregiver_need(id, caregiver_id, need_type, state, source, confirmed, create_key, created_by, updated_by, created_at, met_reason) VALUES
       (501, 'cg1', 'respite', 'open', 'staff_phone', 1, 'need_seed_501', '${STAFF}', '${STAFF}', '2026-12-01 09:00:00', NULL),
       (502, 'cg1', 'wellness', 'met', 'staff_phone', 1, 'need_seed_502', '${STAFF}', '${STAFF}', '2026-11-20 09:00:00', 'Synthetic met'),
-      (503, 'cg3', 'respite', 'open', 'staff_phone', 1, 'need_seed_503', '${STAFF}', '${STAFF}', '2026-12-02 09:00:00', NULL);
+      (503, 'cg3', 'respite', 'open', 'staff_phone', 1, 'need_seed_503', '${STAFF}', '${STAFF}', '2026-12-02 09:00:00', NULL),
+      (504, 'cg2', 'education_practical', 'open', 'staff_phone', 1, 'need_seed_504', '${STAFF}', '${STAFF}', '2026-12-15 09:00:00', NULL);
     INSERT INTO followup(id, caregiver_id, kind, detail, due, status, source, need_id, assignee, created_at) VALUES
       (601, 'cg1', 'support_request', NULL, '2020-01-01', 'open', 'site_form', 501, NULL, '2026-12-03 09:00:00'),
       (602, 'cg2', 'call_back', NULL, '2999-01-01', 'open', 'site_form', NULL, '${STAFF}', '2026-12-04 09:00:00'),
@@ -140,8 +141,9 @@ test('no free text, contact details or sensitive detail codes leak into the payl
 test('counts carry coverage labels and withhold small numbers', async () => {
   const data = await (await getQueue()).json();
   const c = data.counts;
-  assert.equal(c.needs.open, 1, 'archived caregiver need excluded');
-  assert.equal(c.needs.total, 2);
+  assert.equal(c.needs.open, 2, 'archived caregiver need excluded');
+  assert.equal(c.needs.total, 3);
+  assert.equal(c.needs.caregivers, 2);
   assert.equal(c.services_received, 3, '2 deliveries + 1 attended registration; archived caregiver excluded');
   assert.equal(c.followups.open, 2);
   assert.equal(c.followups.overdue, 1);
@@ -155,7 +157,10 @@ test('counts carry coverage labels and withhold small numbers', async () => {
   assert.equal(c.feedback.helped_somewhat_or_lot.value, null);
   assert.equal(c.feedback.requested_next_need.suppressed, true);
   assert.equal(c.days_to_first_support.suppressed, true);
+  // cg2's need (2026-12-15) postdates its first support (2026-12-11): excluded, not clamped.
+  assert.equal(c.days_to_first_support.excluded, 1);
   assert.match(data.coverage.note, /fewer than 5/);
+  assert.match(data.coverage.note, /predated the need/);
 });
 
 test('with five or more answered rows the derived counts are shown', async () => {
@@ -166,10 +171,17 @@ test('with five or more answered rows the derived counts are shown', async () =>
       ('cg2', 'delivery', ?, 'journey-feedback-v1', 'answered', 'somewhat', 'wellness', 'caregiver_portal', ?, '${STAFF}')`)
       .run(203 + i, `fb_extra_${i}`);
   }
+  // A partial answer (helped skipped) counts in `answered` but not in the helped base.
+  raw.prepare(`INSERT INTO support_feedback(caregiver_id, service_kind, service_id, instrument_version,
+      status, helped, equipped, respondent, create_key, updated_by) VALUES
+    ('cg2', 'delivery', 206, 'journey-feedback-v1', 'answered', NULL, 'a_lot', 'caregiver_portal', 'fb_partial_1', '${STAFF}')`)
+    .run();
   const data = await (await getQueue()).json();
-  assert.equal(data.counts.feedback.answered, 5);
+  assert.equal(data.counts.feedback.answered, 6);
   assert.equal(data.counts.feedback.helped_somewhat_or_lot.suppressed, false);
   assert.equal(data.counts.feedback.helped_somewhat_or_lot.value, 4, 'a_lot + somewhat x3');
+  assert.equal(data.counts.feedback.helped_somewhat_or_lot.of, 5,
+    'the partial answer is excluded from "who answered that question"');
   assert.equal(data.counts.feedback.requested_next_need.value, 4, 'respite + wellness x3');
 });
 

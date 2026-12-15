@@ -333,7 +333,7 @@ const queueData = (extra = {}) => ({
     feedback: {
       services_with_feedback: 3, services_eligible: 3, answered: 5, declined: 1, not_asked: 0,
       unanswered: 0,
-      helped_somewhat_or_lot: { value: 4, suppressed: false, base: 5 },
+      helped_somewhat_or_lot: { value: 4, suppressed: false, base: 5, of: 5 },
       helped_other_or_unsure: { value: 1, suppressed: false, base: 5 },
       requested_next_need: { value: 4, suppressed: false, base: 5 },
     },
@@ -362,7 +362,7 @@ test('the follow-up queue renders escaped rows, flags and counts', async () => {
   const { w, section } = queuePage([200, queueData({
     counts: { ...queueData().counts,
       feedback: { ...queueData().counts.feedback,
-        helped_somewhat_or_lot: { value: null, suppressed: true, base: 2 } } } })]);
+        helped_somewhat_or_lot: { value: null, suppressed: true, base: 2, of: 2 } } } })]);
   await w.loadJourneyQueue();
   assert.equal(section.hidden, false);
   assert.match(section.innerHTML, /&lt;b&gt;Fictional&lt;\/b&gt;/);
@@ -374,6 +374,12 @@ test('the follow-up queue renders escaped rows, flags and counts', async () => {
   assert.match(section.textContent, /From the portal/);
   assert.match(section.textContent, /fewer than 5 — withheld/);
   assert.match(section.textContent, /Median days to first support: 12/);
+});
+
+test('the helped count renders as N of M who answered that question', async () => {
+  const { w, section } = queuePage([200, queueData()]);
+  await w.loadJourneyQueue();
+  assert.match(section.textContent, /Said it helped \(somewhat or a lot\): 4 of 5 who answered that question/);
 });
 
 test('an empty queue says so plainly', async () => {

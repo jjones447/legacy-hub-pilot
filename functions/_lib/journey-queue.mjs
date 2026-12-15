@@ -148,6 +148,7 @@ export async function readJourneyQueue(db, actorEmail) {
       SUM(CASE WHEN fb.status = 'declined' THEN 1 ELSE 0 END) AS declined,
       SUM(CASE WHEN fb.status = 'not_asked' THEN 1 ELSE 0 END) AS not_asked,
       SUM(CASE WHEN fb.status = 'answered' AND fb.helped IN ('somewhat','a_lot') THEN 1 ELSE 0 END) AS helped,
+      SUM(CASE WHEN fb.status = 'answered' AND fb.helped IS NOT NULL AND fb.helped <> 'prefer_not' THEN 1 ELSE 0 END) AS answered_helped,
       SUM(CASE WHEN fb.status = 'answered' AND fb.helped IN ('not_at_all','a_little','not_sure','prefer_not') THEN 1 ELSE 0 END) AS helped_other_or_unsure,
       SUM(CASE WHEN fb.status = 'answered' AND fb.next_need_type IS NOT NULL THEN 1 ELSE 0 END) AS requested_next_need
     FROM support_feedback fb JOIN caregiver c ON c.id = fb.caregiver_id
@@ -171,10 +172,11 @@ export async function readJourneyQueue(db, actorEmail) {
     FROM first_need n JOIN first_received v ON v.caregiver_id = n.caregiver_id
     JOIN caregiver c ON c.id = n.caregiver_id
     WHERE ${LIVE_CAREGIVER}`).all();
-  const ttfDays = (ttfRows || [])
-    .map((r) => daysBetween(r.first_need_at, r.first_received_at))
-    .filter((d) => d !== null && d >= 0)
-    .sort((a, b) => a - b);
+  const ttfAll = (ttfRows || []).map((r) => daysBetween(r.first_need_at, r.first_received_at));
+  // Negative diffs (support recorded before the need) and unparseable pairs are excluded
+  // and counted, never clamped into the median (ct-2 c7744203150).
+  const ttfDays = ttfAll.filter((d) => d !== null && d >= 0).sort((a, b) => a - b);
+  const ttfExcluded = ttfAll.length - ttfDays.length;
   const ttfMedian = ttfDays.length
     ? (ttfDays.length % 2 ? ttfDays[(ttfDays.length - 1) / 2]
       : Math.round((ttfDays[ttfDays.length / 2 - 1] + ttfDays[ttfDays.length / 2]) / 2))
@@ -204,14 +206,20 @@ export async function readJourneyQueue(db, actorEmail) {
         declined: Number(fc.declined || 0),
         not_asked: Number(fc.not_asked || 0),
         unanswered: Math.max(0, totalFeedbackServices - Number(fc.services_with_feedback || 0)),
-        helped_somewhat_or_lot: suppressedCount(Number(fc.helped || 0), Number(fc.answered || 0)),
+        // "N of M who answered that question": M counts only rows that actually answered
+        // the helped question — skipped (null) and per-question 'prefer_not' are excluded
+        // from both numerator base and the <5 suppression floor (ct-2 c7744203150).
+        helped_somewhat_or_lot: {
+          ...suppressedCount(Number(fc.helped || 0), Number(fc.answered_helped || 0)),
+          of: Number(fc.answered_helped || 0),
+        },
         helped_other_or_unsure: suppressedCount(Number(fc.helped_other_or_unsure || 0), Number(fc.answered || 0)),
         requested_next_need: suppressedCount(Number(fc.requested_next_need || 0), Number(fc.answered || 0)),
       },
-      days_to_first_support: suppressedCount(ttfMedian, ttfDays.length),
+      days_to_first_support: { ...suppressedCount(ttfMedian, ttfDays.length), excluded: ttfExcluded },
     },
     coverage: {
-      note: 'Counts cover non-archived caregivers only. Unanswered, declined and not-asked services are never counted as negative feedback. Counts based on fewer than 5 responses are withheld.',
+      note: 'Counts cover non-archived caregivers only. Unanswered, declined and not-asked services are never counted as negative feedback. "Said it helped" counts only caregivers who answered that question. Counts based on fewer than 5 responses are withheld; need-to-first-support pairs where support predated the need are excluded from the median (see days_to_first_support.excluded).',
       feedback_window: 'all recorded feedback to date',
     },
   };
