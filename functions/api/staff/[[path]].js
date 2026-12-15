@@ -13,6 +13,7 @@ import { _resetContentCache } from '../../_content.mjs';
 import { listSubscribers, subscribedForExport, subscribersCsv } from '../../_lib/newsletter.mjs';
 import { staffCaregiverProfile, staffProfileSummary } from '../../_lib/caregiver-profile-staff.js';
 import * as journey from '../../_lib/journey-needs.mjs';
+import * as timeline from '../../_lib/journey-timeline.mjs';
 
 function json(obj, status = 200) {
   return new Response(JSON.stringify(obj), {
@@ -111,6 +112,12 @@ export async function onRequestGet({ request, env, data }) {
       // GET /api/staff/caregiver/:id/journey — needs with history, task planning fields, assignable Staff
       if (!journey.journeyEnabled(env)) return journeyOff();
       return journeyResult(() => journey.readJourney(env.LEGACY_DB, getActor(request, env), pathSegments[3]));
+    }
+
+    if (subRoute === 'caregiver' && pathSegments.length === 5 && pathSegments[4] === 'timeline') {
+      // GET /api/staff/caregiver/:id/timeline — recommended/scheduled/received projection (#158 increment 2)
+      if (!timeline.journeyEnabled(env)) return journeyOff();
+      return journeyResult(() => timeline.readTimeline(env.LEGACY_DB, getActor(request, env), pathSegments[3]));
     }
 
     if (subRoute === 'caregiver') {
@@ -507,6 +514,26 @@ export async function onRequestPost({ request, env, data }) {
       const result = await createStaffMember(env.LEGACY_DB, getActor(request, env), body);
       if (!result.ok) return json({ ok: false, error: result.error }, result.status);
       return json({ ok: true, member: result.member }, result.status);
+    }
+
+    // Timeline writes (#158 increment 2): recommendations, their state, and delivery evidence.
+    if ((pathSegments.length === 5 && pathSegments[2] === 'caregiver' &&
+          ['recommendations', 'deliveries'].includes(pathSegments[4])) ||
+        (pathSegments.length === 5 && pathSegments[2] === 'recommendation' && pathSegments[4] === 'state') ||
+        (pathSegments.length === 5 && pathSegments[2] === 'delivery' && pathSegments[4] === 'correct')) {
+      if (!timeline.journeyEnabled(env)) return journeyOff();
+      const [, , kind, target, action] = pathSegments;
+      const id = kind === 'caregiver' ? target : positiveId(target);
+      if (!id) return json({ ok: false, error: `invalid ${kind} id` }, 400);
+      const { body, response } = await journeyBody(request, url);
+      if (response) return response;
+      const actor = getActor(request, env);
+      return journeyResult(() => {
+        if (action === 'recommendations') return timeline.createRecommendation(env.LEGACY_DB, actor, id, body);
+        if (action === 'deliveries') return timeline.recordDelivery(env.LEGACY_DB, actor, id, body);
+        if (kind === 'recommendation') return timeline.setRecommendationState(env.LEGACY_DB, actor, id, body);
+        return timeline.correctDelivery(env.LEGACY_DB, actor, id, body);
+      });
     }
 
     // Journey writes (#158 increment 1).
