@@ -39,10 +39,10 @@ const receipt = row => ({
   status: row.status, needs_review: Boolean(row.needs_review), created_at: row.created_at,
 });
 
-export async function createPendingRespiteRequest(db, ownerId, body, trialExpiresAtMs) {
+export async function createPendingRespiteRequest(db, ownerId, body, trialExpiresAtMs, syntheticOnly = false) {
   const input = validatePendingRespiteCreate(body);
   if (typeof ownerId !== 'string' || !ID.test(ownerId) || !input) return { ok: false, error: 'invalid_request' };
-  const trial = respiteTrialWriteFence(trialExpiresAtMs);
+  const trial = respiteTrialWriteFence(trialExpiresAtMs, false, syntheticOnly);
   // The form echoes the versions it displayed. The policy artifact sets the
   // stored versions independently of the values supplied by the browser.
   if (!currentRespiteAckVersions(input.acknowledgment_versions)) {

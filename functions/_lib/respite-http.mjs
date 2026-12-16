@@ -6,7 +6,8 @@ import { createRespiteParticipant } from './respite-participant-store.mjs';
 import { createPendingRespiteRequest, validatePendingRespiteCreate } from './respite-pending-store.mjs';
 import { respiteSchemaIsReady } from './respite-schema.mjs';
 import { setRespiteStaffEligibility } from './respite-staff-grant.mjs';
-import { respiteTrialFixtureIsActive } from './respite-trial-write.mjs';
+import { isRespiteQaRequest } from './respite-qa-qualification.mjs';
+import { respiteTrialFixtureCondition, respiteTrialFixtureIsActive } from './respite-trial-write.mjs';
 import { readOwnerRespiteEligibility, readOwnerRespiteView, readStaffPendingRespiteRequests } from './respite-views.mjs';
 
 const ownerPath = '/api/portal/respite';
@@ -66,6 +67,7 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
     const role = staff ? 'staff' : 'owner';
     const db = env.LEGACY_DB;
     const ownerId = env.PORTAL_RESPITE_TEST_CAREGIVER_ID;
+    const syntheticOnly = isRespiteQaRequest(url, env);
     let principal, expiresAtMs;
     if (staff) {
       principal = confirmationActor(data);
@@ -86,7 +88,7 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
     if (path !== '/session' && !await matchesSupportSession(request, role, principal, sessionScope, sessionHeader)) {
       return error('session_changed', 403);
     }
-    if (!await respiteTrialFixtureIsActive(db, ownerId)) return error('forbidden', 403);
+    if (!await respiteTrialFixtureIsActive(db, ownerId, syntheticOnly)) return error('forbidden', 403);
     if (!await respiteSchemaIsReady(db)) return error('unavailable', 503);
 
     if (path === '/session') {
@@ -96,15 +98,18 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
       return proof ? reply({ok: true, principal, proof, visible: eligibility.visible}) : error('forbidden', 403);
     }
     if (staff) {
-      if (path === '') return respond(await readStaffPendingRespiteRequests(db, principal, ownerId));
+      if (path === '') return respond(await readStaffPendingRespiteRequests(db, principal, ownerId, syntheticOnly));
       if (!write) {
-        const grant = await db.prepare('SELECT enabled,revision FROM respite_staff_eligibility WHERE caregiver_id=?')
+        const grant = await db.prepare(`SELECT g.enabled,g.revision FROM caregiver c
+          LEFT JOIN respite_staff_eligibility g ON g.caregiver_id=c.id
+          WHERE c.id=? AND ${respiteTrialFixtureCondition(syntheticOnly)}`)
           .bind(ownerId).first();
-        return reply({ok: true, enabled: grant?.enabled === 1, revision: grant?.revision ?? 0});
+        if (!grant) return error('forbidden', 403);
+        return reply({ok: true, enabled: grant.enabled === 1, revision: grant.revision ?? 0});
       }
       const body = await readSupportRequestBody(request);
       if (!body || body.caregiver_id !== ownerId) return error('invalid_command', 400);
-      return respond(await setRespiteStaffEligibility(db, principal, body, expiresAtMs));
+      return respond(await setRespiteStaffEligibility(db, principal, body, expiresAtMs, syntheticOnly));
     }
     if (path === '') {
       const view = await readOwnerRespiteView(db, ownerId);
@@ -116,7 +121,7 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
       const eligibility = await readOwnerRespiteEligibility(db, ownerId);
       if (!eligibility.ok) return respond(eligibility);
       if (!eligibility.visible) return error('forbidden', 403);
-      return respond(await createRespiteParticipant(db, ownerId, await readSupportRequestBody(request, 32768), expiresAtMs), true);
+      return respond(await createRespiteParticipant(db, ownerId, await readSupportRequestBody(request, 32768), expiresAtMs, syntheticOnly), true);
     }
     const body = validatePendingRespiteCreate(await readSupportRequestBody(request));
     if (!body) return error('invalid_request', 400);
@@ -124,7 +129,7 @@ export async function respiteRequest({request, env, data, readOwnerSession}) {
       || !await matchesSupportSession(request, role, principal, acknowledgmentScope(), acknowledgmentHeader)) {
       return error('new_acknowledgment_required', 409);
     }
-    return respond(await createPendingRespiteRequest(db, ownerId, body, expiresAtMs), true);
+    return respond(await createPendingRespiteRequest(db, ownerId, body, expiresAtMs, syntheticOnly), true);
   } catch {
     return error('unavailable', 503);
   }

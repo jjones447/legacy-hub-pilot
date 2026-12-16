@@ -2,8 +2,9 @@ import {isRespitePath, isRespiteTestOrigin} from './_lib/respite-http.mjs';
 import { setVerifiedPublisher, isPublisherPayload, publisherRouteAllowed } from './_lib/publisher-identity.mjs';
 import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
-import { recordStaffSignIn, getStaffMember, normalizeEmail } from './_lib/staff.js';
+import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
 import { setVerifiedAccessStaffActor, confirmationActor } from './_lib/agent-confirmation.mjs';
+import { isRespiteQaHost, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
 
 // Root middleware: (1) baseline security headers on every response, and
 // (2) fail-closed auth on the staff/agent console surfaces via real Cloudflare
@@ -164,7 +165,7 @@ function withSecurityHeaders(resp, hostname, pathname = '', method = '') {
   if (!PRODUCTION_HOSTNAMES.has(hostname)) {
     h.set('X-Robots-Tag', 'noindex, nofollow');
   }
-  if (isRespitePath(pathname, 'owner') || isRespitePath(pathname, 'staff')) {
+  if (isRespiteQaHost(hostname) || isRespitePath(pathname, 'owner') || isRespitePath(pathname, 'staff')) {
     h.set('Cache-Control', 'no-store');
   }
   if (/\.(?:m?js|css)$/i.test(pathname) && !/\bno-store\b/i.test(h.get('Cache-Control') || '')) {
@@ -173,11 +174,11 @@ function withSecurityHeaders(resp, hostname, pathname = '', method = '') {
   h.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   h.set('X-Frame-Options', 'DENY');
   h.set('X-Content-Type-Options', 'nosniff');
-  // Only the deliberate portal confirmation landing opts into origin-only
-  // referrers so native form POST retains a non-null Origin. Never allow full
-  // token-bearing URLs; all other responses retain the existing no-referrer.
-  const portalConfirmation = (method === 'GET' || method === 'HEAD')
-    && /^\/api\/portal\/verify\/?$/.test(pathname) && resp.status === 200
+  // These deliberate session landings use origin-only referrers so a native
+  // form POST sends its Origin without including the landing path or query.
+  const sessionLanding = /^\/api\/portal\/verify\/?$/.test(pathname)
+    || (RESPITE_QA_ORIGIN === `https://${hostname}` && pathname === RESPITE_QA_SESSION_PATH);
+  const portalConfirmation = sessionLanding && (method === 'GET' || method === 'HEAD') && resp.status === 200
     && (h.get('Content-Type') || '').startsWith('text/html')
     && h.get('Referrer-Policy') === 'strict-origin'
     && h.get('Content-Security-Policy') === PORTAL_CONFIRMATION_CSP
@@ -253,6 +254,25 @@ export async function onRequest(context) {
     CONSOLE_API_PREFIXES.some((p) => matchesPrefix(path, p)) ||
     CONSOLE_PAGE_SET.has(normalizePagePath(path));
 
+  let qaAccess;
+  let qaActor;
+  if (isRespiteQaRequest(url, env)) {
+    const qualification = readRespiteQaQualification(url, env);
+    if (!qualification || isDraftPreview
+        || (path.startsWith('/api/') && !respiteQaPortalPath(path) && !isRespitePath(path, 'staff'))) {
+      return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+    }
+    qaAccess = await verifyAccessJwt(request.headers.get('Cf-Access-Jwt-Assertion'), {
+      teamDomain: env.CF_ACCESS_TEAM_DOMAIN, aud: env.CF_ACCESS_AUD,
+    });
+    qaActor = setRespiteQaActor(context.data, qaAccess, qualification);
+    if (!qaActor || (isConsole && qaActor.email !== qualification.staffEmail)
+        || (isRespiteQaStaffServiceActor(qaActor) && path.startsWith('/api/portal/'))
+        || (!['GET', 'HEAD'].includes(request.method) && !path.startsWith('/api/'))) {
+      return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+    }
+  }
+
   const respiteTest = isRespitePath(path, 'staff') || (isRespiteTestOrigin(url, env)
     && isConsole && !path.startsWith('/api/agent/publisher/'));
   if (isConsole || isDraftPreview) {
@@ -268,32 +288,28 @@ export async function onRequest(context) {
     const aud = env.CF_ACCESS_AUD;
     if (!teamDomain || !aud) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     const token = request.headers.get('Cf-Access-Jwt-Assertion');
-    const payload = await verifyAccessJwt(token, { teamDomain, aud });
+    const payload = qaAccess ?? await verifyAccessJwt(token, { teamDomain, aud });
     if (!payload) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
     if (isPublisherPayload(payload, env)) {
-      if (!publisherRouteAllowed(request, env)) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+      if (respiteTest || !publisherRouteAllowed(request, env)) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
       setVerifiedPublisher(context.data, true);
     } else {
       if (path.startsWith('/api/agent/publisher/')) return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-      const email = normalizeEmail(payload.email);
-      if (respiteTest) {
-        // Trial admission requires an existing active Staff record without a sign-in write.
-        if (!email || payload.common_name || !env.LEGACY_DB) {
-          return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-        }
-        try {
-          const member = await getStaffMember(env.LEGACY_DB, email);
-          if (member?.status !== 'active' || member.email !== email) {
-            return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-          }
-        } catch {
-          return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
-        }
-      } else {
+      // A pinned QA service token is admitted only through its mapped, already verified QA actor.
+      const actor = qaActor?.email ?? normalizeEmail(payload.email);
+      const expiry = typeof payload.exp === 'number' ? payload.exp * 1000 : undefined;
+      if (!respiteTest) {
         const refused = await staffGate(env, payload);
         if (refused) return withSecurityHeaders(refused, url.hostname, path, request.method);
+        setVerifiedAccessStaffActor(context.data, actor, expiry);
+      } else if (actor && (qaActor || !payload.common_name)) {
+        try {
+          const member = await getStaffMember(env.LEGACY_DB, actor);
+          if (member?.status === 'active' && member.email === actor && ['staff', 'admin'].includes(member.role)) {
+            setVerifiedAccessStaffActor(context.data, actor, expiry);
+          }
+        } catch { /* Unavailable trial Staff admission stays closed. */ }
       }
-      setVerifiedAccessStaffActor(context.data, email, payload.exp * 1000);
     }
     if ((isDraftPreview || respiteTest) && !confirmationActor(context.data)) {
       return withSecurityHeaders(forbidden(), url.hostname, path, request.method);

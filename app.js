@@ -798,6 +798,7 @@ function portalLogout() {
   const logoutStatus = document.getElementById('portalLogoutStatus');
   if (btn && btn.disabled) return; // pending or uncertain: do not repeat the POST
   if (btn) btn.disabled = true;
+  window.notifySavedResourceLogout?.('pending');
   if (typeof resetPortalSupportViews === 'function') resetPortalSupportViews();
   if (logoutStatus) {
     logoutStatus.style.display = 'block';
@@ -824,6 +825,7 @@ function portalLogout() {
       if (loginView) loginView.style.display = 'block';
       if (logoutStatus) logoutStatus.style.display = 'none';
       if (btn) btn.disabled = false;
+      window.notifySavedResourceLogout?.('confirmed');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return true;
     })

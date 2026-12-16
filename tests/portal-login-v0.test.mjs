@@ -460,8 +460,8 @@ test('the per-IP limiter binds and stores only a hashed IP, never the raw addres
 
 // Actual handlers, native Request/Response and fictional in-memory SQLite only.
 // globalThis.fetch remains the existing mocked mail transport above.
-async function mintedConfirmation() {
-  const minted = await postPortal({ request: mockRequest('https://portal.synthetic.invalid/api/portal/login',
+async function mintedConfirmation(origin = 'https://portal.synthetic.invalid') {
+  const minted = await postPortal({ request: mockRequest(origin + '/api/portal/login',
     'POST', { email: 'jane.doe@example.com' }), env });
   assert.equal(minted.status, 200);
   return prepareConfirmation(emailedLink, env);
@@ -614,6 +614,40 @@ test('a lost successful response cannot mint a second session, and the issued co
   assert.equal((await me.json()).profile.id, 'cg_seed_fictional');
   const logout = await postPortal({ env, request: mockRequest('https://portal.synthetic.invalid/api/portal/logout', 'POST', null, cookie) });
   assert.match(logout.headers.get('Set-Cookie'), /Max-Age=0/);
+});
+
+test('Saved Resources hold clears only alongside a newly issued or cleared session on TEST', async () => {
+  const host = 'https://customer-test.legacy-hub-5qo.pages.dev';
+  const marker = '__Host-legacy_saved_logout=pending';
+  const expired = '__Host-legacy_saved_logout=; Secure; SameSite=Strict; Path=/; Max-Age=0';
+  const form = await mintedConfirmation(host);
+  assert.ok(form.landing.headers.getSetCookie().every(cookie => !cookie.includes('legacy_saved_logout')));
+  const request = () => form.request({ headers: { Cookie: form.cookie + '; ' + marker } });
+  const login = await postPortal({ env, request: request() });
+  assert.equal(login.status, 302);
+  const [session, reset] = login.headers.getSetCookie();
+  assert.match(session, /^portal_session=.+; HttpOnly; Secure;/);
+  assert.equal(reset, expired);
+  const staleLink = await postPortal({ env, request: request() });
+  assert.equal(staleLink.status, 400);
+  assert.deepEqual(staleLink.headers.getSetCookie(), []);
+
+  const cookie = session.split(';')[0] + '; ' + marker;
+  const me = await getPortal({ env, request: mockRequest(host + '/api/portal/me', 'GET', null, cookie) });
+  assert.equal(me.status, 200);
+  assert.deepEqual(me.headers.getSetCookie(), []);
+  const logout = () => postPortal({ env, request: mockRequest(host + '/api/portal/logout', 'POST', null, cookie) });
+  raw.exec("CREATE TRIGGER refuse_logout BEFORE INSERT ON audit_log WHEN NEW.action='portal.logout' BEGIN SELECT RAISE(ABORT,'fixture'); END;");
+  const unconfirmed = await logout();
+  assert.equal(unconfirmed.status, 500);
+  assert.deepEqual(unconfirmed.headers.getSetCookie(), []);
+  raw.exec('DROP TRIGGER refuse_logout');
+  const confirmed = await logout();
+  assert.equal(confirmed.status, 200);
+  assert.deepEqual(await confirmed.json(), { ok: true });
+  const [cleared, released] = confirmed.headers.getSetCookie();
+  assert.match(cleared, /^portal_session=;.*Max-Age=0/);
+  assert.equal(released, expired);
 });
 
 test('invalid or duplicate token query values never enter the landing HTML or database', async () => {
