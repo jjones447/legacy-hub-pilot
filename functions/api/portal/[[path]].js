@@ -1,4 +1,7 @@
 import {isRespitePath, respiteRequest} from '../../_lib/respite-http.mjs';
+import { getRespiteQaActor, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_SESSION_PATH,
+  respiteQaPortalPath } from '../../_lib/respite-qa-qualification.mjs';
+import { respiteTrialFixtureIsActive } from '../../_lib/respite-trial-write.mjs';
 import {portalSessionValue, supportSessionProof, matchesSupportSession} from '../../_lib/support-session-proof.mjs';
 import { testInboxCapture, insertCapturedToken, deliverCapturedToken } from '../../_lib/portal-test-inbox.mjs';
 // GET/POST /api/portal/[[path]] — Magic-link authentication and gated caregiver portal API endpoints (slice 09).
@@ -98,6 +101,21 @@ async function hasNonarchivedCaregiver(db, caregiverId) {
 }
 
 const CLEARED_SESSION_COOKIE = 'portal_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
+
+function savedResourceOrigin(origin) {
+  return origin === 'https://customer-test.legacy-hub-5qo.pages.dev' ||
+    origin === 'https://staging.legacy-hub-5qo.pages.dev';
+}
+
+// A previously requested logout holds bookmark reads until a session transition succeeds.
+function setPortalSession(response, request, cookie) {
+  response.headers.set('Set-Cookie', cookie);
+  if (savedResourceOrigin(new URL(request.url).origin)) {
+    response.headers.append('Set-Cookie', '__Host-legacy_saved_logout=; Secure; SameSite=Strict; Path=/; Max-Age=0');
+  }
+  return response;
+}
+
 const CONFIRM_COOKIE = '__Host-portal_confirm';
 const OPAQUE_TOKEN = /^[A-Za-z0-9_-]{1,128}$/;
 const CONFIRM_NONCE = /^[A-Za-z0-9_-]{43}$/;
@@ -237,6 +255,43 @@ async function verifiedPortalSession(cookieHeader, secret) {
   return constantTimeEqual(expected, signature) ? { caregiverId, expiresAtMs } : null;
 }
 
+async function respiteQaBoundary(request, env, data, url) {
+  const qualification = readRespiteQaQualification(url, env);
+  const actor = qualification && getRespiteQaActor(data, qualification);
+  if (!actor || isRespiteQaStaffServiceActor(actor) || !respiteQaPortalPath(url.pathname)) return json({ok:false,error:'forbidden'},403);
+  if (url.pathname === '/api/portal/logout' && request.method === 'POST') return null;
+  // The control service token checks its own session and isolation: reads, bootstrap and sign-out only.
+  if (actor.serviceRole === 'control' && !['GET', 'HEAD'].includes(request.method)
+      && url.pathname !== RESPITE_QA_SESSION_PATH) return json({ok:false,error:'forbidden'},403);
+  if (!await respiteTrialFixtureIsActive(env.LEGACY_DB, actor.caregiverId, true)) return json({ok:false,error:'forbidden'},403);
+  if (url.pathname !== RESPITE_QA_SESSION_PATH) {
+    const session = await verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET);
+    if (!session) return json({ok:false,error:'unauthorized'},401);
+    return session.caregiverId === actor.caregiverId && session.expiresAtMs <= actor.expiresAtMs
+      ? null : json({ok:false,error:'forbidden'},403);
+  }
+  if (url.search) return json({ok:false,error:'not_found'},404);
+  if (request.method === 'HEAD') return new Response(null, {headers:confirmationHeaders()});
+  if (request.method === 'GET') {
+    return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><title>Respite QA sign-in</title>
+<h1>Respite QA sign-in</h1><p>This session uses the synthetic caregiver assigned to your Access identity.</p>
+<form method="post" action="${RESPITE_QA_SESSION_PATH}"><button>Open the caregiver portal</button></form></html>`, {
+      headers: confirmationHeaders(),
+    });
+  }
+  if (request.method !== 'POST' || request.headers.get('Origin') !== url.origin
+      || request.headers.get('Sec-Fetch-Site') !== 'same-origin') return json({ok:false,error:'forbidden'},403);
+  const expiresAtMs = Math.min(actor.expiresAtMs, Date.now() + 15 * 60 * 1000);
+  const maxAge = Math.floor((expiresAtMs - Date.now()) / 1000);
+  if (maxAge < 1) return json({ok:false,error:'forbidden'},403);
+  const payload = `${actor.caregiverId}:${expiresAtMs}`;
+  const signature = await getHmacSha256(`session:${payload}`, env.PORTAL_TOKEN_SECRET);
+  return new Response(null, {status:303, headers:{
+    Location:'/portal', 'Cache-Control':'no-store',
+    'Set-Cookie':`portal_session=${encodeURIComponent(`${payload}:${signature}`)}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=${maxAge}`,
+  }});
+}
+
 async function parseSessionCookie(cookieHeader, secret) {
   return (await verifiedPortalSession(cookieHeader, secret))?.caregiverId ?? null;
 }
@@ -246,7 +301,7 @@ function matchesProfileSession(request, owner) {
   return matchesSupportSession(request, 'owner', owner, profileSessionScope, 'X-Profile-Session');
 }
 
-async function redeemToken(token, env, secret) {
+async function redeemToken(token, env, secret, request) {
   const tokenHash = await sha256(token);
   const tokenRow = await env.LEGACY_DB
     .prepare(`SELECT caregiver_id, used, expires_at FROM portal_token WHERE token_hash = ?`)
@@ -273,17 +328,13 @@ async function redeemToken(token, env, secret) {
   const sessionPayload = `${caregiverId}:${sessionExp}`;
   const sessionSig = await getHmacSha256(`session:${sessionPayload}`, secret);
   const cookieValue = encodeURIComponent(`${sessionPayload}:${sessionSig}`);
-  return new Response(null, { status: 302, headers: {
-    'Cache-Control': 'no-store', 'Location': '/portal.html',
-    'Set-Cookie': `portal_session=${cookieValue}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7200`,
-  } });
+  const response = new Response(null, { status: 302, headers: { 'Cache-Control': 'no-store', Location: '/portal.html' } });
+  return setPortalSession(response, request, `portal_session=${cookieValue}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7200`);
 }
 
 function savedResourcesEnabled(env, url) {
-  const onTestHost = url.origin === 'https://customer-test.legacy-hub-5qo.pages.dev'
-    || url.origin === 'https://staging.legacy-hub-5qo.pages.dev';
   return env.PORTAL_SAVED_RESOURCES_ENABLED === '1' && env.ENVIRONMENT === 'preview'
-    && onTestHost && url.pathname === '/api/portal/saved-resources';
+    && savedResourceOrigin(url.origin) && url.pathname === '/api/portal/saved-resources';
 }
 
 function savedResourcesProof(session, secret) {
@@ -346,7 +397,7 @@ export async function onRequestHead(context) {
   return new Response(null, { status: response.status, headers: response.headers });
 }
 
-export async function onRequestGet({ request, env }) {
+export async function onRequestGet({ request, env, data }) {
   try {
     const url = new URL(request.url);
     const pathSegments = url.pathname.split('/').filter(Boolean);
@@ -358,7 +409,10 @@ export async function onRequestGet({ request, env }) {
 
     // Before secret, token, cookie or database access: existing preview bearer
     // credentials must not unlock caregiver records after this containment.
-    if (previewPortalDisabled(env, request)) return previewUnavailable();
+    if (isRespiteQaRequest(url, env)) {
+      const refused = await respiteQaBoundary(request, env, data, url);
+      if (refused) return refused;
+    } else if (previewPortalDisabled(env, request)) return previewUnavailable();
 
     if (isRespitePath(url.pathname, 'owner')) {
       return respiteRequest({request, env, readOwnerSession: () => env.PORTAL_TOKEN_SECRET
@@ -526,13 +580,14 @@ export async function onRequestPost({ request, env, data }) {
     const pathSegments = url.pathname.split('/').filter(Boolean);
     const action = pathSegments[pathSegments.length - 1];
 
-    if (previewPortalDisabled(env, request)) {
+    if (isRespiteQaRequest(url, env)) {
+      const refused = await respiteQaBoundary(request, env, data, url);
+      if (refused) return refused;
+    } else if (previewPortalDisabled(env, request)) {
       // Allow local cookie clearing without resolving the old preview identity,
       // consulting the database or relying on a configured signing secret.
       if (action === 'logout') {
-        const response = json({ ok: true });
-        response.headers.set('Set-Cookie', CLEARED_SESSION_COOKIE);
-        return response;
+        return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
       }
       return previewUnavailable();
     }
@@ -582,7 +637,7 @@ export async function onRequestPost({ request, env, data }) {
     if (action === 'verify') {
       const token = await confirmationToken(request, secret);
       if (!token) return json({ ok: false, error: 'forbidden' }, 403);
-      return await redeemToken(token, env, secret);
+      return await redeemToken(token, env, secret, request);
     }
 
     if (action === 'login') {
@@ -782,14 +837,7 @@ export async function onRequestPost({ request, env, data }) {
           .run();
       }
 
-      return new Response(JSON.stringify({ ok: true }), {
-        status: 200,
-        headers: {
-          'Cache-Control': 'no-store',
-          'content-type': 'application/json',
-          'Set-Cookie': CLEARED_SESSION_COOKIE
-        }
-      });
+      return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
     }
 
     return json({ ok: false, error: 'not_found' }, 404);
