@@ -76,7 +76,11 @@ export function setCustomerTestQaActor(data, env, url, payload) {
       || payload.sub !== config.subject) return;
   const expiresAtMs = payload.exp * 1000;
   if (!Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return;
-  data[actorKey] = { caregiverId: config.caregiverId, expiresAtMs };
+  data[actorKey] = {
+    caregiverId: config.caregiverId,
+    expiresAtMs,
+    binding: [env.CF_ACCESS_TEAM_DOMAIN, env.CF_ACCESS_AUD, config.commonName, config.subject],
+  };
   return data[actorKey];
 }
 

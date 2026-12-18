@@ -175,6 +175,8 @@ test('tagged cookie cannot be used without current QA Access or on other origins
   for (const [path, options] of [
     ['/api/portal/me', { token: null }],
     ['/api/portal/me', { token: await jwt({ common_name: 'other.access' }) }],
+    ['/api/portal/me', { token: await jwt({ common_name: 'rotated.access' }),
+      overrides: { PORTAL_CUSTOMER_TEST_QA_SERVICE_TOKEN_COMMON_NAME: 'rotated.access' } }],
     ['/api/portal/me', { target: 'https://staging.legacy-hub-5qo.pages.dev' }],
     ['/api/portal/me', { overrides: { ENVIRONMENT: 'production' } }],
     ['/api/portal/me', { overrides: { PORTAL_CUSTOMER_TEST_QA_ENABLED: undefined } }],

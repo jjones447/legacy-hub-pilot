@@ -245,6 +245,10 @@ function htmlErrorPage(message) {
   });
 }
 
+function portalSessionMessage(payload, qaActor) {
+  return qaActor ? JSON.stringify([payload, ...qaActor.binding]) : `session:${payload}`;
+}
+
 async function verifiedPortalSession(request, env, data) {
   const value = portalSessionValue(request.headers.get('Cookie'));
   const secret = env.PORTAL_TOKEN_SECRET;
@@ -257,7 +261,7 @@ async function verifiedPortalSession(request, env, data) {
   if (!caregiverId || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
   const actor = qa ? customerTestQaActor(request, env, data) : null;
   if (qa && (!actor || actor.caregiverId !== caregiverId || expiresAtMs > actor.expiresAtMs)) return null;
-  const expected = await getHmacSha256(`session:${parts.slice(0, -1).join(':')}`, secret);
+  const expected = await getHmacSha256(portalSessionMessage(parts.slice(0, -1).join(':'), actor), secret);
   if (!constantTimeEqual(expected, signature)
       || (qa && !await customerTestFixtureActive(env.LEGACY_DB, caregiverId))) return null;
   return { caregiverId, expiresAtMs };
@@ -335,12 +339,13 @@ async function redeemToken(token, env, secret, request) {
   return issuePortalSession(request, secret, caregiverId, Date.now() + 7200 * 1000);
 }
 
-async function issuePortalSession(request, secret, caregiverId, expiresAtMs, qa = false) {
+async function issuePortalSession(request, secret, caregiverId, expiresAtMs, qaActor = null) {
+  const qa = !!qaActor;
   const maxAge = qa ? Math.floor((expiresAtMs - Date.now()) / 1000) : 7200;
   if (maxAge < 1) return json({ ok: false, error: 'forbidden' }, 403);
   const prefix = qa ? CUSTOMER_TEST_QA_SESSION_PREFIX + ':' : '';
   const payload = `${prefix}${caregiverId}:${expiresAtMs}`;
-  const signature = await getHmacSha256(`session:${payload}`, secret);
+  const signature = await getHmacSha256(portalSessionMessage(payload, qaActor), secret);
   const cookie = encodeURIComponent(`${payload}:${signature}`);
   const sameSite = qa ? 'Strict' : 'Lax';
   const response = new Response(null, { status: 302, headers: { 'Cache-Control': 'no-store', Location: '/portal.html' } });
@@ -354,7 +359,7 @@ async function issueCustomerTestQaSession(request, env, data) {
     return json({ ok: false, error: 'forbidden' }, 403);
   }
   const expiresAtMs = Math.min(actor.expiresAtMs, Date.now() + 15 * 60 * 1000);
-  return issuePortalSession(request, env.PORTAL_TOKEN_SECRET, actor.caregiverId, expiresAtMs, true);
+  return issuePortalSession(request, env.PORTAL_TOKEN_SECRET, actor.caregiverId, expiresAtMs, actor);
 }
 
 function savedResourcesEnabled(env, url) {
