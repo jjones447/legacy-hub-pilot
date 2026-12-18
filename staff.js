@@ -2321,6 +2321,7 @@ document.addEventListener('DOMContentLoaded', function () {
   initStaffChatTargets();
   loadStaffConsole();
   void loadJourneyQueue();
+  document.getElementById('openTestCaregiverPortal')?.addEventListener('click', openTestCaregiverPortal);
   const chatInput = document.getElementById('chatInput');
   if (chatInput) {
     chatInput.addEventListener('keydown', function (e) {
@@ -4068,9 +4069,46 @@ function openCaregiverCreate() {
   document.querySelector('#addCaregiverForm [name="first_name"]')?.focus();
 }
 
+const testCaregiverPortalOrigin = 'https://customer-test.legacy-hub-5qo.pages.dev';
+
+function canOpenTestCaregiverPortal() {
+  return globalThis.location?.origin === testCaregiverPortalOrigin
+    && staffMe?.role === 'admin' && staffMe?.status === 'active';
+}
+
 function updatePeopleAddActions() {
   const admin = staffMe?.role === 'admin' && staffMe?.status === 'active';
   document.getElementById('addStaffFromPeopleBtn')?.classList?.toggle('d-none', !admin);
+  const testPortal = document.getElementById('testCaregiverPortal');
+  if (testPortal) testPortal.hidden = !canOpenTestCaregiverPortal();
+}
+
+async function openTestCaregiverPortal(event) {
+  const button = event.currentTarget;
+  const status = document.getElementById('testCaregiverPortalStatus');
+  if (!canOpenTestCaregiverPortal() || button.disabled) return;
+  button.disabled = true;
+  status.textContent = 'Opening the test caregiver sign-in…';
+  try {
+    const response = await fetch('/api/staff/test-inbox', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'request' }),
+    });
+    if (!response.ok) throw new Error('Test caregiver sign-in unavailable');
+    const capture = await response.json();
+    const link = new URL(capture.link);
+    if (!capture.ok || capture.delivery !== 'controlled_test_capture'
+        || link.origin !== testCaregiverPortalOrigin || link.pathname !== '/api/portal/verify'
+        || link.username || link.password || link.hash || !link.searchParams.get('token')
+        || [...link.searchParams.keys()].length !== 1) {
+      throw new Error('Unexpected test caregiver sign-in link');
+    }
+    globalThis.location.assign(link.href);
+  } catch {
+    status.textContent = 'Could not open the test caregiver sign-in. Check with your test coordinator.';
+    button.disabled = false;
+  }
 }
 
 async function openPeopleAdd() {
