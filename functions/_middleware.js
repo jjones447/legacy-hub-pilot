@@ -3,6 +3,7 @@ import { setVerifiedPublisher, isPublisherPayload, publisherRouteAllowed } from 
 import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
 import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
+import { needsCustomerTestQaVerification, needsCustomerTestQaWriteGuard, setCustomerTestQaActor } from './_lib/customer-test-qa.mjs';
 import { setVerifiedAccessStaffActor, confirmationActor } from './_lib/agent-confirmation.mjs';
 import { isRespiteQaHost, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_ORIGIN, RESPITE_QA_SESSION_PATH, respiteQaPortalPath, setRespiteQaActor } from './_lib/respite-qa-qualification.mjs';
 
@@ -228,6 +229,17 @@ export async function onRequest(context) {
   setVerifiedPublisher(context.data, false);
   const url = new URL(request.url);
   const path = url.pathname;
+  const qaRoute = needsCustomerTestQaVerification(request, env, url);
+  const guardQaWrite = needsCustomerTestQaWriteGuard(request, env, url);
+  if (qaRoute || guardQaWrite) {
+    const assertion = await verifyAccessJwt(request.headers.get('Cf-Access-Jwt-Assertion'), {
+      teamDomain: env.CF_ACCESS_TEAM_DOMAIN, aud: env.CF_ACCESS_AUD,
+    });
+    const qaActor = setCustomerTestQaActor(context.data, env, url, assertion);
+    if (guardQaWrite && (!assertion || (qaActor && !qaRoute))) {
+      return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+    }
+  }
   const isProtectedPreviewRender =
     matchesPrefix(path, '/api/agent/preview/page') ||
     (matchesPrefix(path, '/api/agent/preview') && url.searchParams.get('format') === 'html');

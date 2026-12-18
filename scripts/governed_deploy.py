@@ -268,12 +268,18 @@ def deployment_by_id(path, deployment_id):
     return cloudflare(f"{path}/deployments/{deployment_id}")
 
 
+def refuse_customer_test_auth_in_production(env_vars):
+    require(not any(key.startswith("PORTAL_CUSTOMER_TEST_QA_") for key in (env_vars or {})),
+            "Customer-Test QA authentication settings must be absent in production")
+
+
 def provider_binding(project, target, database, origin):
     branch, environment = TARGETS[target]
     require(project.get("source") is None and project.get("production_branch") == "main", "Expected a Direct Upload project with main production")
     domain = project.get("subdomain", "")
     require(re.fullmatch(r"[a-z0-9-]+\.pages\.dev", domain), "Invalid Pages subdomain")
     configs = project["deployment_configs"]
+    refuse_customer_test_auth_in_production(configs["production"].get("env_vars"))
     require(configs["preview"]["d1_databases"]["LEGACY_DB"]["id"] != configs["production"]["d1_databases"]["LEGACY_DB"]["id"],
             "Preview and production D1 bindings must be distinct")
     cfg = configs[environment]
@@ -314,6 +320,8 @@ def confirmed_deployment(record, sha, branch, environment, database):
             and meta.get("commit_hash") == sha and meta.get("branch") == branch
             and record.get("d1_databases", {}).get("LEGACY_DB", {}).get("id") == database,
             "Installed source, binding or deployment success could not be verified")
+    if environment == "production":
+        refuse_customer_test_auth_in_production(record.get("env_vars"))
     return matched(UUID, record["id"], "deployment ID")
 
 

@@ -4,6 +4,8 @@ import { getRespiteQaActor, isRespiteQaRequest, isRespiteQaStaffServiceActor, re
 import { respiteTrialFixtureIsActive } from '../../_lib/respite-trial-write.mjs';
 import {portalSessionValue, supportSessionProof, matchesSupportSession} from '../../_lib/support-session-proof.mjs';
 import { testInboxCapture, insertCapturedToken, deliverCapturedToken } from '../../_lib/portal-test-inbox.mjs';
+import { CUSTOMER_TEST_QA_SESSION_PATH, CUSTOMER_TEST_QA_SESSION_PREFIX,
+  customerTestQaActor, customerTestFixtureActive, auditCustomerTestQaLogin } from '../../_lib/customer-test-qa.mjs';
 // GET/POST /api/portal/[[path]] — Magic-link authentication and gated caregiver portal API endpoints (slice 09).
 import { checkIpRequestLimit, IP_LIMITS } from '../_shared.mjs';
 import { canSendEmail, isPreviewMailOptIn, sendEmail, signInEmail } from '../../_lib/email.js';
@@ -243,16 +245,22 @@ function htmlErrorPage(message) {
   });
 }
 
-async function verifiedPortalSession(cookieHeader, secret) {
-  const value = portalSessionValue(cookieHeader);
-  if (!value) return null;
+async function verifiedPortalSession(request, env, data) {
+  const value = portalSessionValue(request.headers.get('Cookie'));
+  const secret = env.PORTAL_TOKEN_SECRET;
+  if (!value || !secret) return null;
   const parts = value.split(':');
-  if (parts.length !== 3) return null;
-  const [caregiverId, exp, signature] = parts;
+  const qa = parts.length === 4 && parts[0] === CUSTOMER_TEST_QA_SESSION_PREFIX;
+  if (!qa && parts.length !== 3) return null;
+  const [caregiverId, exp, signature] = qa ? parts.slice(1) : parts;
   const expiresAtMs = Number(exp);
   if (!caregiverId || !Number.isSafeInteger(expiresAtMs) || expiresAtMs <= Date.now()) return null;
-  const expected = await getHmacSha256(`session:${caregiverId}:${exp}`, secret);
-  return constantTimeEqual(expected, signature) ? { caregiverId, expiresAtMs } : null;
+  const actor = qa ? customerTestQaActor(request, env, data) : null;
+  if (qa && (!actor || actor.caregiverId !== caregiverId || expiresAtMs > actor.expiresAtMs)) return null;
+  const expected = await getHmacSha256(`session:${parts.slice(0, -1).join(':')}`, secret);
+  if (!constantTimeEqual(expected, signature)
+      || (qa && !await customerTestFixtureActive(env.LEGACY_DB, caregiverId))) return null;
+  return { caregiverId, expiresAtMs };
 }
 
 async function respiteQaBoundary(request, env, data, url) {
@@ -265,7 +273,7 @@ async function respiteQaBoundary(request, env, data, url) {
       && url.pathname !== RESPITE_QA_SESSION_PATH) return json({ok:false,error:'forbidden'},403);
   if (!await respiteTrialFixtureIsActive(env.LEGACY_DB, actor.caregiverId, true)) return json({ok:false,error:'forbidden'},403);
   if (url.pathname !== RESPITE_QA_SESSION_PATH) {
-    const session = await verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET);
+    const session = await verifiedPortalSession(request, env, data);
     if (!session) return json({ok:false,error:'unauthorized'},401);
     return session.caregiverId === actor.caregiverId && session.expiresAtMs <= actor.expiresAtMs
       ? null : json({ok:false,error:'forbidden'},403);
@@ -292,8 +300,8 @@ async function respiteQaBoundary(request, env, data, url) {
   }});
 }
 
-async function parseSessionCookie(cookieHeader, secret) {
-  return (await verifiedPortalSession(cookieHeader, secret))?.caregiverId ?? null;
+async function parseSessionCookie(request, env, data) {
+  return (await verifiedPortalSession(request, env, data))?.caregiverId ?? null;
 }
 
 const profileSessionScope = 'profile-session-v1';
@@ -324,12 +332,29 @@ async function redeemToken(token, env, secret, request) {
   await env.LEGACY_DB
     .prepare(`INSERT INTO audit_log (actor, action, entity, entity_id) VALUES (?, 'portal.login_success', 'caregiver', ?)`)
     .bind(caregiverId, caregiverId).run();
-  const sessionExp = Date.now() + 2 * 60 * 60 * 1000;
-  const sessionPayload = `${caregiverId}:${sessionExp}`;
-  const sessionSig = await getHmacSha256(`session:${sessionPayload}`, secret);
-  const cookieValue = encodeURIComponent(`${sessionPayload}:${sessionSig}`);
+  return issuePortalSession(request, secret, caregiverId, Date.now() + 7200 * 1000);
+}
+
+async function issuePortalSession(request, secret, caregiverId, expiresAtMs, qa = false) {
+  const maxAge = qa ? Math.floor((expiresAtMs - Date.now()) / 1000) : 7200;
+  if (maxAge < 1) return json({ ok: false, error: 'forbidden' }, 403);
+  const prefix = qa ? CUSTOMER_TEST_QA_SESSION_PREFIX + ':' : '';
+  const payload = `${prefix}${caregiverId}:${expiresAtMs}`;
+  const signature = await getHmacSha256(`session:${payload}`, secret);
+  const cookie = encodeURIComponent(`${payload}:${signature}`);
+  const sameSite = qa ? 'Strict' : 'Lax';
   const response = new Response(null, { status: 302, headers: { 'Cache-Control': 'no-store', Location: '/portal.html' } });
-  return setPortalSession(response, request, `portal_session=${cookieValue}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=7200`);
+  return setPortalSession(response, request, `portal_session=${cookie}; HttpOnly; Secure; SameSite=${sameSite}; Path=/; Max-Age=${maxAge}`);
+}
+
+async function issueCustomerTestQaSession(request, env, data) {
+  const actor = customerTestQaActor(request, env, data);
+  if (!actor || previewPortalDisabled(env, request)) return json({ ok: false, error: 'forbidden' }, 403);
+  if (!await auditCustomerTestQaLogin(env.LEGACY_DB, actor.caregiverId)) {
+    return json({ ok: false, error: 'forbidden' }, 403);
+  }
+  const expiresAtMs = Math.min(actor.expiresAtMs, Date.now() + 15 * 60 * 1000);
+  return issuePortalSession(request, env.PORTAL_TOKEN_SECRET, actor.caregiverId, expiresAtMs, true);
 }
 
 function savedResourcesEnabled(env, url) {
@@ -341,7 +366,7 @@ function savedResourcesProof(session, secret) {
   return getHmacSha256(`saved-resource-write:${session.caregiverId}:${session.expiresAtMs}`, secret);
 }
 
-async function changeSavedResource({ request, env }, operation) {
+async function changeSavedResource({ request, env, data }, operation) {
   try {
     const url = new URL(request.url);
     if (!savedResourcesEnabled(env, url)) return json({ ok: false, error: 'not_found' }, 404);
@@ -355,7 +380,7 @@ async function changeSavedResource({ request, env }, operation) {
     }
     const secret = env.PORTAL_TOKEN_SECRET;
     if (!secret) return json({ ok: false, error: 'auth_not_configured' }, 503);
-    const session = await verifiedPortalSession(request.headers.get('Cookie'), secret);
+    const session = await verifiedPortalSession(request, env, data);
     if (!session) return json({ ok: false, error: 'unauthorized' }, 401);
     const proof = request.headers.get('X-Portal-CSRF') || '';
     if (!constantTimeEqual(proof, await savedResourcesProof(session, secret))) return json({ ok: false, error: 'forbidden' }, 403);
@@ -416,7 +441,7 @@ export async function onRequestGet({ request, env, data }) {
 
     if (isRespitePath(url.pathname, 'owner')) {
       return respiteRequest({request, env, readOwnerSession: () => env.PORTAL_TOKEN_SECRET
-        ? verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET) : null});
+        ? verifiedPortalSession(request, env, data) : null});
     }
 
     if (action === 'profile' && (env.PORTAL_PROFILE_ENABLED !== '1'
@@ -433,7 +458,7 @@ export async function onRequestGet({ request, env, data }) {
     }
 
     if (action === 'saved-resources') {
-      const session = await verifiedPortalSession(request.headers.get('Cookie'), secret);
+      const session = await verifiedPortalSession(request, env, data);
       if (!session) return json({ ok: false, error: 'unauthorized' }, 401);
       if ([...url.searchParams.keys()].some(key => key !== 'cursor') || url.searchParams.getAll('cursor').length > 1) {
         return json({ ok: false, error: 'invalid_query' }, 400);
@@ -458,7 +483,7 @@ export async function onRequestGet({ request, env, data }) {
     }
 
     if (action === 'support-requests') {
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (caregiverId && !await matchesSupportSession(request, 'owner', caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
       if (!caregiverId || !await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
       const requests = await readOwnerSupportRequests(env.LEGACY_DB, caregiverId);
@@ -466,7 +491,7 @@ export async function onRequestGet({ request, env, data }) {
     }
 
     if (action === 'profile') {
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
       if (!await matchesProfileSession(request, caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
       if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
@@ -475,7 +500,7 @@ export async function onRequestGet({ request, env, data }) {
     }
 
     if (action === 'me') {
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (!caregiverId) {
         return json({ ok: false, error: 'unauthorized' }, 401);
       }
@@ -539,7 +564,7 @@ export async function onRequestGet({ request, env, data }) {
       // GET /api/portal/journey-feedback -- the signed-in caregiver's own received services
       // and their brief feedback answers (#158 increment 3). 404 unless CAREGIVER_JOURNEY=1.
       if (!journeyFeedback.journeyEnabled(env)) return json({ ok: false, error: 'not_found' }, 404);
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
       if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
       try {
@@ -555,7 +580,7 @@ export async function onRequestGet({ request, env, data }) {
     if (action === 'wellness') {
       // GET /api/portal/wellness -- the signed-in caregiver's own check-ins, whether one is due,
       // and the questions to ask.
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (!caregiverId) {
         return json({ ok: false, error: 'unauthorized' }, 401);
       }
@@ -577,6 +602,9 @@ export async function onRequestGet({ request, env, data }) {
 export async function onRequestPost({ request, env, data }) {
   try {
     const url = new URL(request.url);
+    if (url.pathname === CUSTOMER_TEST_QA_SESSION_PATH) {
+      return await issueCustomerTestQaSession(request, env, data);
+    }
     const pathSegments = url.pathname.split('/').filter(Boolean);
     const action = pathSegments[pathSegments.length - 1];
 
@@ -594,7 +622,7 @@ export async function onRequestPost({ request, env, data }) {
 
     if (isRespitePath(url.pathname, 'owner')) {
       return respiteRequest({request, env, readOwnerSession: () => env.PORTAL_TOKEN_SECRET
-        ? verifiedPortalSession(request.headers.get('Cookie'), env.PORTAL_TOKEN_SECRET) : null});
+        ? verifiedPortalSession(request, env, data) : null});
     }
 
     // Profile is browser-only: strict origin plus JSON rejects simple form CSRF.
@@ -748,7 +776,7 @@ export async function onRequestPost({ request, env, data }) {
     }
 
     if (action === 'support-requests') {
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (caregiverId && !await matchesSupportSession(request, 'owner', caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
       if (!caregiverId || !await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
       // Only this verified server owner reaches the writer. The writer rechecks
@@ -758,7 +786,7 @@ export async function onRequestPost({ request, env, data }) {
     }
 
     if (action === 'profile') {
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
       if (!await matchesProfileSession(request, caregiverId)) return json({ ok: false, error: 'session_changed' }, 403);
       if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
@@ -770,7 +798,7 @@ export async function onRequestPost({ request, env, data }) {
 
     if (action === 'wellness') {
       // POST /api/portal/wellness -- record a check-in for the signed-in caregiver (one a day at most).
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (!caregiverId) {
         return json({ ok: false, error: 'unauthorized' }, 401);
       }
@@ -803,7 +831,7 @@ export async function onRequestPost({ request, env, data }) {
       // feedback answer, or a compare-and-swap correction of it (#158 increment 3).
       // 404 unless CAREGIVER_JOURNEY=1; the owner always comes from the verified session.
       if (!journeyFeedback.journeyEnabled(env)) return json({ ok: false, error: 'not_found' }, 404);
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       if (!caregiverId) return json({ ok: false, error: 'unauthorized' }, 401);
       if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return json({ ok: false, error: 'unauthorized' }, 401);
       let body;
@@ -827,7 +855,7 @@ export async function onRequestPost({ request, env, data }) {
     }
 
     if (action === 'logout') {
-      const caregiverId = await parseSessionCookie(request.headers.get('Cookie'), secret);
+      const caregiverId = await parseSessionCookie(request, env, data);
       
       // Audit log portal.logout
       if (caregiverId) {
