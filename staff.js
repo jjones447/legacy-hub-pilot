@@ -284,13 +284,19 @@ function formatSubscriberCounts(counts, matching, shown, filtered) {
   return text;
 }
 
+async function newsletterTestAccepted(response) {
+  return response.ok && !response.redirected
+    && response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'application/json'
+    && (await response.json())?.ok === true;
+}
+
 async function setupNewsletterTest() {
   const form = document.getElementById('newsletterTestForm');
   if (!form) return;
   const endpoint = '/api/staff/newsletter-test';
   try {
-    const availability = await fetch(endpoint, { cache: 'no-store' });
-    if (!availability.ok) return;
+    const availability = await fetch(endpoint, { cache: 'no-store', redirect: 'error' });
+    if (!await newsletterTestAccepted(availability)) return;
   } catch {
     return;
   }
@@ -307,10 +313,10 @@ async function setupNewsletterTest() {
     status.textContent = 'Sending test email…';
     try {
       const response = await fetch(endpoint, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ subject: values.get('subject'), text: values.get('text'), request_id: requestId }),
       });
-      if (response.ok) {
+      if (await newsletterTestAccepted(response)) {
         status.textContent = 'The mail provider accepted the test email.';
         requestId = undefined;
         form.reset();

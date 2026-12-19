@@ -10,6 +10,8 @@ import { readSupportRequestBody } from './portal-support-request-http.mjs';
 export const NEWSLETTER_TEST_PATH = '/api/staff/newsletter-test';
 const ATTEMPT = 'newsletter.test_attempt';
 const ENTITY = 'newsletter_test';
+// 4,120 UTF-16 code units can each take six bytes when JSON-escaped, plus the fields and UUID.
+const MAX_TEST_JSON_BYTES = 25 * 1024;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ACTIVE_ADMIN = "SELECT 1 FROM staff_member WHERE email = ? AND role = 'admin' AND status = 'active'";
 const confirmedRecipient = `
@@ -46,7 +48,7 @@ export async function newsletterTestSend({ request, env, data }) {
   if (request.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return reply(415, { ok: false, error: 'invalid_content_type' });
   }
-  const body = await readSupportRequestBody(request, 8192);
+  const body = await readSupportRequestBody(request, MAX_TEST_JSON_BYTES);
   const subject = typeof body?.subject === 'string' ? body.subject.trim() : '';
   const text = typeof body?.text === 'string' ? body.text.trim() : '';
   if (!body || Object.keys(body).sort().join(',') !== 'request_id,subject,text'

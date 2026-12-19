@@ -621,6 +621,36 @@ test('staff Subscribers panel renders escaped rows and counts from the API', asy
   assert.doesNotMatch(els.subscribersTableBody.innerHTML, /<script>|<b>/);
 });
 
+test('newsletter form only appears on a direct JSON response with ok true', async () => {
+  const staff = read('staff.js');
+  const script = staff.slice(staff.indexOf('async function newsletterTestAccepted('),
+    staff.indexOf('async function loadSubscribers('));
+  const json = body => new Response(body, { headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+  const redirected = json('{"ok":true}');
+  Object.defineProperty(redirected, 'redirected', { value: true });
+  for (const [serverResponse, allowed] of [
+    [new Response('<html>Sign in</html>'), false],
+    [json('invalid JSON'), false],
+    [json('{"ok":false}'), false],
+    [json('{"ok":"true"}'), false],
+    [redirected, false],
+    [json('{"ok":true}'), true],
+  ]) {
+    const form = { hidden: true, querySelector() {}, addEventListener() {} };
+    const context = {
+      document: { getElementById: id => id === 'newsletterTestForm' ? form : null },
+      fetch: async (url, options) => {
+        assert.equal(url, '/api/staff/newsletter-test');
+        assert.equal(options.redirect, 'error');
+        return serverResponse;
+      },
+    };
+    vm.runInNewContext(script, context);
+    await context.setupNewsletterTest();
+    assert.equal(form.hidden, !allowed);
+  }
+});
+
 // ---- Internal QA accounts stay out of the staff view and export (Legacy54 c6660164573).
 function caregiver(id, email, { source = 'site_form', tags = '[]', status = 'active' } = {}) {
   raw.prepare(`INSERT INTO caregiver (id, first_name, email, source, segment_tags, status) VALUES (?, 'Fictional', ?, ?, ?, ?)`)

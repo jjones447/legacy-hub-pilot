@@ -253,6 +253,24 @@ test('newsletter test route fails closed for wrong origin, production, domains a
   assert.equal((await get({ ...env, NEWSLETTER_TEST_SEND_ENABLED: '0' })).status, 404);
   assert.equal(calls.length, 0);
 });
+
+test('newsletter test send accepts a full-size non-ASCII draft and still bounds the request', async () => {
+  const env = testSendEnv();
+  const data = testAdmin();
+  assert.equal((await signUpTestMailbox(env)).status, 200);
+  const payload = { request_id: crypto.randomUUID(), subject: '近況', text: '介'.repeat(4000) };
+  const send = body => postStaff({ request: testSendRequest(body), env, data });
+  assert.ok(new TextEncoder().encode(JSON.stringify(payload)).length > 8192);
+  assert.equal((await send({ ...payload, text: payload.text + '介' })).status, 400);
+  const oversized = new Request(NEWSLETTER_ORIGIN + '/api/staff/newsletter-test', {
+    method: 'POST', headers: { Origin: NEWSLETTER_ORIGIN, 'Content-Type': 'application/json' },
+    body: ' '.repeat(25 * 1024) + JSON.stringify(payload),
+  });
+  assert.equal((await postStaff({ request: oversized, env, data })).status, 400);
+  assert.equal(emails().length, 1);
+  assert.equal((await send(payload)).status, 200);
+  assert.ok(emails().at(-1).body.text.startsWith(payload.text + '\n'));
+});
 const hook = (request, env = ON()) => postWebhook({ request, env });
 
 async function joinAndConfirm(email = 'fictional.reader@example.invalid') {
