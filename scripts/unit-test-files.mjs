@@ -89,6 +89,7 @@ export const UNIT_TEST_FILES = Object.freeze([
   'caregiver-journey-timeline.test.mjs',
   'caregiver-journey-feedback.test.mjs',
   'caregiver-journey-queue.test.mjs',
+  'customer-test-qa-session.test.mjs',
   'portal-dashboard-history.test.mjs',
   'portal-dashboard-redesign.test.mjs',
   'portal-hero-wording.test.mjs',
