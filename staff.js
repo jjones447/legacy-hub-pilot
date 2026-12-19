@@ -284,6 +284,56 @@ function formatSubscriberCounts(counts, matching, shown, filtered) {
   return text;
 }
 
+async function newsletterTestAccepted(response) {
+  return response.ok && !response.redirected
+    && response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() === 'application/json'
+    && (await response.json())?.ok === true;
+}
+
+async function setupNewsletterTest() {
+  const form = document.getElementById('newsletterTestForm');
+  if (!form) return;
+  const endpoint = '/api/staff/newsletter-test';
+  try {
+    const availability = await fetch(endpoint, { cache: 'no-store', redirect: 'error' });
+    if (!await newsletterTestAccepted(availability)) return;
+  } catch {
+    return;
+  }
+  const button = form.querySelector('[type="submit"]');
+  const status = document.getElementById('newsletterTestStatus');
+  let requestId;
+  form.addEventListener('input', () => { requestId = undefined; });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (button.disabled) return;
+    const values = new FormData(form);
+    requestId ??= crypto.randomUUID();
+    button.disabled = true;
+    status.textContent = 'Sending test email…';
+    try {
+      const response = await fetch(endpoint, {
+        method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subject: values.get('subject'), text: values.get('text'), request_id: requestId }),
+      });
+      if (await newsletterTestAccepted(response)) {
+        status.textContent = 'The mail provider accepted the test email.';
+        requestId = undefined;
+        form.reset();
+      } else if (response.status === 409) {
+        status.textContent = 'Test unavailable. Check the configured inbox is confirmed and subscribed, and wait one minute between tests. If you already tried this message, check the inbox.';
+      } else {
+        status.textContent = 'Delivery could not be confirmed. Check the test inbox before trying again.';
+      }
+    } catch {
+      status.textContent = 'Delivery could not be confirmed. Check the test inbox before trying again.';
+    } finally {
+      button.disabled = false;
+    }
+  });
+  form.hidden = false;
+}
+
 async function loadSubscribers() {
   const epoch = ++subscribersEpoch;
   const body = document.getElementById('subscribersTableBody');
@@ -2375,6 +2425,7 @@ document.addEventListener('DOMContentLoaded', function () {
   document.getElementById('subscribersSearchBtn')?.addEventListener('click', function () {
     loadSubscribers();
   });
+  void setupNewsletterTest();
   document.getElementById('subscribersStatusFilter')?.addEventListener('change', function () {
     loadSubscribers();
   });

@@ -9,8 +9,8 @@
 // The token is the only credential. It is never logged, echoed in a response other than the
 // person's own confirm form, or written to the audit log. The confirmed address is never shown.
 import { checkIpRequestLimit, IP_LIMITS } from '../_shared.mjs';
-import { confirmPendingSubscriber, isConfirmToken, purgeStalePending, CONFIRM_PATH } from '../../_lib/newsletter-optin.mjs';
-import { isDoubleOptInEnabled, isContactSyncReady, syncConfirmedContact } from '../../_lib/newsletter-resend.mjs';
+import { confirmPendingSubscriber, isConfirmRecipientAllowed, isConfirmToken, isNewsletterPreviewOrigin, purgeStalePending, CONFIRM_PATH } from '../../_lib/newsletter-optin.mjs';
+import { isDoubleOptInEnabled, isContactSyncReady, isNewsletterD1Only, syncConfirmedContact } from '../../_lib/newsletter-resend.mjs';
 import { NEWSLETTER_ORGANIZATION_NAME } from '../../_lib/newsletter.mjs';
 
 const MAX_FORM_BYTES = 512;
@@ -38,11 +38,16 @@ ${bodyHtml}
 
 const notFound = () => new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
 
+function confirmationEnabled(request, env) {
+  return isDoubleOptInEnabled(env) && (!isNewsletterD1Only(env)
+    || env.ENVIRONMENT === 'production' || isNewsletterPreviewOrigin(env, new URL(request.url).origin));
+}
+
 const invalidPage = () => page('This link has expired',
   '<p>This confirmation link has expired or was already used. If you still want Legacy emails, please join the email list again from the home page and use the newest link we send.</p>', 400);
 
 export async function onRequestGet({ request, env }) {
-  if (!isDoubleOptInEnabled(env)) return notFound();
+  if (!confirmationEnabled(request, env)) return notFound();
   const tokens = new URL(request.url).searchParams.getAll('token');
   const token = tokens.length === 1 ? tokens[0] : '';
   if (!isConfirmToken(token)) {
@@ -69,7 +74,7 @@ async function readFormToken(request) {
 }
 
 export async function onRequestPost({ request, env, waitUntil }) {
-  if (!isDoubleOptInEnabled(env)) return notFound();
+  if (!confirmationEnabled(request, env)) return notFound();
   const limited = await checkIpRequestLimit(env.LEGACY_DB, request, IP_LIMITS.newsletterConfirm);
   if (!limited.ok) {
     return page('Please try again later', '<p>We could not confirm right now. Please wait a little while and open the link again.</p>', limited.status);
@@ -79,7 +84,10 @@ export async function onRequestPost({ request, env, waitUntil }) {
     // Bounded retention sweep on every confirm request (SEC2 condition 3).
     await purgeStalePending(env.LEGACY_DB);
     const token = await readFormToken(request);
-    result = await confirmPendingSubscriber(env.LEGACY_DB, token);
+    const origin = new URL(request.url).origin;
+    result = await confirmPendingSubscriber(env.LEGACY_DB, token, {
+      recipientAllowed: email => !isNewsletterD1Only(env) || isConfirmRecipientAllowed(env, email, origin),
+    });
   } catch (e) {
     console.error('/api/newsletter/confirm POST failed:', e instanceof Error ? e.name : typeof e);
     return page('Something went wrong', '<p>We could not confirm right now. Please try the link again in a few minutes.</p>', 500);

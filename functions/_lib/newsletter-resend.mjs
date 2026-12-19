@@ -28,9 +28,14 @@ export function isDoubleOptInEnabled(env) {
   return !!env && flagOn(env.NEWSLETTER_DOUBLE_OPTIN);
 }
 
+export function isNewsletterD1Only(env) {
+  return env?.NEWSLETTER_D1_ONLY === '1';
+}
+
 // Contact sync needs the flag, a contacts key and a segment. Never from a development build.
 export function isContactSyncReady(env) {
   return isDoubleOptInEnabled(env)
+    && !isNewsletterD1Only(env)
     && env.ENVIRONMENT !== 'development'
     && !!String(env.NEWSLETTER_RESEND_API_KEY || '').trim()
     && !!String(env.NEWSLETTER_SEGMENT_ID || '').trim();
