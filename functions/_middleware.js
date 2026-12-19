@@ -1,5 +1,8 @@
 import {isRespitePath, isRespiteTestOrigin} from './_lib/respite-http.mjs';
 import { setVerifiedPublisher, isPublisherPayload, publisherRouteAllowed } from './_lib/publisher-identity.mjs';
+import {
+  NEWSLETTER_QA_PATH, newsletterQaConfiguration, newsletterQaServicePin, setNewsletterQaAccess,
+} from './_lib/newsletter-customer-test-qa-auth.mjs';
 import { maybeRewriteMedia } from './_media.mjs';
 import { maybeRewriteContent, isRewritableRoute, renderProtectedDraftPreviewPage } from './_content.mjs';
 import { getStaffMember, recordStaffSignIn, normalizeEmail } from './_lib/staff.js';
@@ -229,6 +232,20 @@ export async function onRequest(context) {
   setVerifiedPublisher(context.data, false);
   const url = new URL(request.url);
   const path = url.pathname;
+  const newsletterQa = newsletterQaConfiguration(env, url);
+  const newsletterPin = newsletterQaServicePin(env, url);
+  const accessAssertion = request.headers.get('Cf-Access-Jwt-Assertion');
+  if ((newsletterQa && path === NEWSLETTER_QA_PATH) || (newsletterPin && accessAssertion)) {
+    const assertion = await verifyAccessJwt(accessAssertion, {
+      teamDomain: env.CF_ACCESS_TEAM_DOMAIN, aud: env.CF_ACCESS_AUD,
+    }).catch(() => null);
+    const allowed = newsletterQa && path === NEWSLETTER_QA_PATH
+      && setNewsletterQaAccess(context.data, newsletterQa, assertion);
+    if (!assertion || (newsletterQa && path === NEWSLETTER_QA_PATH && !allowed)
+      || (path !== NEWSLETTER_QA_PATH && assertion.common_name === newsletterPin)) {
+      return withSecurityHeaders(forbidden(), url.hostname, path, request.method);
+    }
+  }
   const qaRoute = needsCustomerTestQaVerification(request, env, url);
   const guardQaWrite = needsCustomerTestQaWriteGuard(request, env, url);
   if (qaRoute || guardQaWrite) {

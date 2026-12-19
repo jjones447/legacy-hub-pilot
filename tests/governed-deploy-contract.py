@@ -53,18 +53,20 @@ def review(**overrides):
 
 class ReleaseContract(unittest.TestCase):
     def test_customer_test_qa_flag_is_refused_in_production_config_and_deployment(self):
-        record = project()
-        flag = "PORTAL_CUSTOMER_TEST_QA_ENABLED"
-        record["deployment_configs"]["preview"]["env_vars"][flag] = {"value": "1"}
-        self.assertEqual(("main", "production"), gate.provider_binding(record, "production", PROD, PRODUCTION_ORIGIN))
-        record["deployment_configs"]["production"]["env_vars"][flag] = {"value": "0"}
-        with self.assertRaisesRegex(gate.Refusal, "QA authentication settings must be absent"):
-            gate.provider_binding(record, "production", PROD, PRODUCTION_ORIGIN)
-        installed = {"id": DEPLOY, "environment": "production", "latest_stage": {"status": "success"},
-                     "deployment_trigger": {"metadata": {"commit_hash": SHA, "branch": "main"}},
-                     "d1_databases": {"LEGACY_DB": {"id": PROD}}, "env_vars": {flag: {"value": "1"}}}
-        with self.assertRaisesRegex(gate.Refusal, "QA authentication settings must be absent"):
-            gate.confirmed_deployment(installed, SHA, "main", "production", PROD)
+        for flag in ("PORTAL_CUSTOMER_TEST_QA_ENABLED", "NEWSLETTER_CUSTOMER_TEST_QA_ENABLED",
+                     "NEWSLETTER_CUSTOMER_TEST_QA_STAFF_EMAIL"):
+            with self.subTest(flag=flag):
+                record = project()
+                record["deployment_configs"]["preview"]["env_vars"][flag] = {"value": "1"}
+                self.assertEqual(("main", "production"), gate.provider_binding(record, "production", PROD, PRODUCTION_ORIGIN))
+                record["deployment_configs"]["production"]["env_vars"][flag] = {"value": "0"}
+                with self.assertRaisesRegex(gate.Refusal, "QA authentication settings must be absent"):
+                    gate.provider_binding(record, "production", PROD, PRODUCTION_ORIGIN)
+                installed = {"id": DEPLOY, "environment": "production", "latest_stage": {"status": "success"},
+                             "deployment_trigger": {"metadata": {"commit_hash": SHA, "branch": "main"}},
+                             "d1_databases": {"LEGACY_DB": {"id": PROD}}, "env_vars": {flag: {"value": "1"}}}
+                with self.assertRaisesRegex(gate.Refusal, "QA authentication settings must be absent"):
+                    gate.confirmed_deployment(installed, SHA, "main", "production", PROD)
 
     def test_exact_main_ci_and_merged_pull(self):
         checks = [{"name": name, "head_sha": SHA, "app": {"slug": "github-actions"},
