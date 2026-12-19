@@ -232,7 +232,7 @@ function syntheticQaFixture() {
 function callSyntheticQa(env, token, options = {}) {
   const { path = NEWSLETTER_QA_PATH, origin = QA_ORIGIN, originHeader = origin, body } = options;
   const request = new Request(origin + path, {
-    method: 'POST', body,
+    method: 'POST', body, duplex: 'half',
     headers: { Origin: originHeader, 'Sec-Fetch-Site': 'same-origin', 'Cf-Access-Jwt-Assertion': token },
   });
   const data = {};
@@ -248,7 +248,9 @@ test('signed Newsletter QA captures two messages, verifies unsubscribe refusal, 
     VALUES ('unrelated-pending','unrelated@example.invalid','fixture','outside','fixture consent',?,'2020-01-01','2020-01-01')`)
     .run('a'.repeat(64));
   const token = await qaJwt();
-  const response = await callSyntheticQa(env, token);
+  const response = await callSyntheticQa(env, token, {
+    body: new ReadableStream({ start(controller) { controller.close(); } }),
+  });
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), {
     ok: true, confirmation: 'captured', test_send: 'captured', post_unsubscribe: 'refused', fixture: 'removed',

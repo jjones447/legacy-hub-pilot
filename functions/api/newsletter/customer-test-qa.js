@@ -18,6 +18,26 @@ function requireEvidence(condition) {
   if (!condition) throw new Error('Newsletter synthetic QA evidence incomplete');
 }
 
+async function requestHasNoBody(request) {
+  if (request.body === null) return true;
+  const reader = request.body.getReader();
+  try {
+    // workerd represents network POSTs with an empty stream even when no body was sent.
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return true;
+      if (value.byteLength > 0) {
+        await reader.cancel();
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 function captureMessages(email, messages) {
   return async (url, init) => {
     requireEvidence(url === 'https://api.resend.com/emails' && init.method === 'POST');
@@ -83,7 +103,7 @@ export async function onRequestPost({ request, env, data }) {
   }
   const access = newsletterQaAccess(data, config);
   if (!access || request.headers.get('Origin') !== TEST_INBOX_ORIGIN
-    || request.headers.get('Sec-Fetch-Site') !== 'same-origin' || request.body !== null) {
+    || request.headers.get('Sec-Fetch-Site') !== 'same-origin' || !await requestHasNoBody(request)) {
     return reply(403, { ok: false, error: 'forbidden' });
   }
   const db = env.LEGACY_DB;
