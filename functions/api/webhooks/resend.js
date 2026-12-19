@@ -12,7 +12,7 @@
 // Every other verified event is acknowledged and ignored. A Resend re-subscribe never
 // re-subscribes the site row. Nothing here logs an address, signature or secret.
 import { handleProviderUnsubscribe } from '../../_lib/newsletter-optin.mjs';
-import { isDoubleOptInEnabled, verifyResendWebhook, webhookSecretBytes } from '../../_lib/newsletter-resend.mjs';
+import { isDoubleOptInEnabled, isNewsletterD1Only, verifyResendWebhook, webhookSecretBytes } from '../../_lib/newsletter-resend.mjs';
 
 const MAX_BODY_BYTES = 64 * 1024;
 
@@ -24,7 +24,7 @@ function json(obj, status = 200) {
 }
 
 export async function onRequestPost({ request, env }) {
-  if (!isDoubleOptInEnabled(env)) return json({ ok: false, error: 'not_found' }, 404);
+  if (!isDoubleOptInEnabled(env) || isNewsletterD1Only(env)) return json({ ok: false, error: 'not_found' }, 404);
   const secretBytes = webhookSecretBytes(env.NEWSLETTER_WEBHOOK_SECRET);
   if (!secretBytes) return json({ ok: false, error: 'webhook_not_configured' }, 503);
 

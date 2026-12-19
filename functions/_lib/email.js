@@ -19,7 +19,7 @@ export function canSendEmail(env) {
   return true;
 }
 
-function escapeHtml(value) {
+export function escapeHtml(value) {
   return String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -46,14 +46,21 @@ export function signInEmail(link) {
 }
 
 /** Send one email. Returns { ok, status } and never throws; callers log failures without details. */
-export async function sendEmail(env, { to, subject, text, html }, fetchImpl = fetch) {
+export async function sendEmail(env, { to, subject, text, html, idempotencyKey, unsubscribeUrl }, fetchImpl = fetch) {
   if (!canSendEmail(env)) return { ok: false, status: 0 };
   try {
     const res = await fetchImpl(RESEND_URL, {
       method: 'POST',
       // Trim: a key stored with a trailing newline (e.g. piped from PowerShell) breaks the header.
-      headers: { authorization: `Bearer ${String(env.EMAIL_API_KEY).trim()}`, 'content-type': 'application/json' },
-      body: JSON.stringify({ from: EMAIL_FROM, reply_to: EMAIL_REPLY_TO, to: [typeof to === 'string' ? to.trim() : to], subject, text, html }),
+      headers: {
+        authorization: `Bearer ${String(env.EMAIL_API_KEY).trim()}`, 'content-type': 'application/json',
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+      },
+      body: JSON.stringify({
+        from: EMAIL_FROM, reply_to: EMAIL_REPLY_TO,
+        to: [typeof to === 'string' ? to.trim() : to], subject, text, html,
+        ...(unsubscribeUrl ? { headers: { 'List-Unsubscribe': `<${unsubscribeUrl}>` } } : {}),
+      }),
     });
     return { ok: res.ok, status: res.status };
   } catch (e) {

@@ -14,7 +14,8 @@ import { onRequestPost as postIntake } from '../functions/api/intake.js';
 import { onRequestPost as postUnsubscribe } from '../functions/api/unsubscribe.js';
 import { onRequestGet as getConfirm, onRequestPost as postConfirm } from '../functions/api/newsletter/confirm.js';
 import { onRequestPost as postWebhook } from '../functions/api/webhooks/resend.js';
-import { onRequestGet as getStaff } from '../functions/api/staff/[[path]].js';
+import { onRequestGet as getStaff, onRequestPost as postStaff } from '../functions/api/staff/[[path]].js';
+import { setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
 import { onRequest as middleware } from '../functions/_middleware.js';
 import { NEWSLETTER_FOOTER_ADDRESS, NEWSLETTER_ORGANIZATION_NAME, NEWSLETTER_CONSENT_TEXT } from '../functions/_lib/newsletter.mjs';
 import {
@@ -152,6 +153,105 @@ async function signed(body, { id = 'msg_' + Math.random().toString(16).slice(2),
 const unsubscribedEvent = (email = 'fictional.reader@example.invalid', unsubscribed = true, type = 'contact.updated') => ({
   type, created_at: '2026-12-10T15:00:00.000Z',
   data: { id: 'contact-fictional', segment_ids: [SEGMENT], email, first_name: 'Fictional', unsubscribed, created_at: '2026-12-10T14:00:00.000Z', updated_at: '2026-12-10T15:00:00.000Z' },
+});
+
+const NEWSLETTER_ORIGIN = 'https://newsletter-test.legacy-synthetic.pages.dev';
+const TEST_ADMIN = 'newsletter-admin@example.invalid';
+const TEST_MAILBOX = 'newsletter-test@example.invalid';
+const testSendEnv = () => ON({
+  NEWSLETTER_D1_ONLY: '1', NEWSLETTER_TEST_SEND_ENABLED: '1',
+  NEWSLETTER_TEST_ORIGIN: NEWSLETTER_ORIGIN, NEWSLETTER_TEST_RECIPIENT: TEST_MAILBOX,
+  NEWSLETTER_PREVIEW_ALLOWLIST: TEST_MAILBOX,
+});
+
+async function signUpTestMailbox(env) {
+  const response = await run(postIntake,
+    jsonRequest(NEWSLETTER_ORIGIN + '/api/intake', signup({ email: TEST_MAILBOX })), env);
+  assert.equal(response.status, 200);
+  const token = tokenFrom(emails().at(-1));
+  return run(postConfirm, new Request(NEWSLETTER_ORIGIN + '/api/newsletter/confirm', {
+    method: 'POST', body: new URLSearchParams({ token }),
+    headers: { 'CF-Connecting-IP': nextIp() },
+  }), env);
+}
+
+function testAdmin(role = 'admin') {
+  raw.exec(SCHEMA_STAFF);
+  raw.prepare('INSERT INTO staff_member (email, role) VALUES (?, ?)').run(TEST_ADMIN, role);
+  const data = {};
+  setVerifiedAccessStaffActor(data, TEST_ADMIN, Date.now() + 60000);
+  return data;
+}
+
+function testSendRequest(payload, { site = NEWSLETTER_ORIGIN, origin = site } = {}) {
+  return new Request(site + '/api/staff/newsletter-test', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+}
+
+const SCHEMA_STAFF = read('schema/0011_staff_member.sql').split('-- The people already')[0];
+
+test('D1-only opt-in uses only the sending credential and scopes preview enrollment to one exact host and address', async () => {
+  const env = testSendEnv();
+  const wrongSite = await join(signup({ email: TEST_MAILBOX }), env);
+  assert.deepEqual(await wrongSite.json(), ACCEPTED);
+  const wrongAddress = await run(postIntake, jsonRequest(NEWSLETTER_ORIGIN + '/api/intake', signup()), env);
+  assert.deepEqual(await wrongAddress.json(), ACCEPTED);
+  assert.equal(count('email_subscriber_pending'), 0);
+  assert.equal(calls.length, 0);
+  assert.equal((await signUpTestMailbox(env)).status, 200);
+  assert.equal(count('email_subscriber'), 1);
+  assert.equal(count('email_subscriber_pending'), 0);
+  assert.equal(contactCalls().length, 0);
+  assert.equal(emails().length, 1);
+  assert.equal(emails()[0].headers.authorization, 'Bearer re_fake_sending_key');
+  assert.equal((await postWebhook({ request: await signed(unsubscribedEvent()), env })).status, 404);
+});
+
+test('admin test send requires a confirmed D1 recipient, escapes content and claims each request once', async () => {
+  const env = testSendEnv();
+  const data = testAdmin();
+  const payload = { request_id: crypto.randomUUID(), subject: 'Friday update', text: '<script>test</script>\nNext line' };
+  const send = (payload, options) => postStaff({ request: testSendRequest(payload, options), env, data });
+  assert.equal((await send(payload)).status, 409);
+  assert.equal(emails().length, 0);
+  assert.equal((await signUpTestMailbox(env)).status, 200);
+  assert.equal((await send({ ...payload, to: 'other@example.invalid' })).status, 400);
+  assert.equal((await send(payload, { origin: SITE })).status, 403);
+  const results = await Promise.all([send(payload), send(payload)]);
+  assert.deepEqual(results.map(result => result.status).sort(), [200, 409]);
+  const mail = emails().at(-1);
+  assert.equal(emails().length, 2);
+  assert.deepEqual(mail.body.to, [TEST_MAILBOX]);
+  assert.equal(mail.body.subject, '[TEST] Friday update');
+  assert.match(mail.body.html, /&lt;script&gt;test&lt;\/script&gt;<br>Next line/);
+  assert.match(mail.body.headers['List-Unsubscribe'], /^<https:\/\/.*\/unsubscribe\.html\?token=[0-9a-f]{32}>$/);
+  assert.equal(mail.headers['Idempotency-Key'], 'legacy-newsletter-test/' + payload.request_id);
+  assert.equal((await send({ ...payload, request_id: crypto.randomUUID() })).status, 409);
+  await run(postUnsubscribe, jsonRequest(NEWSLETTER_ORIGIN + '/api/unsubscribe', {
+    token: rows('email_subscriber')[0].unsubscribe_token,
+  }), env);
+  assert.equal((await send({ ...payload, request_id: crypto.randomUUID() })).status, 409);
+  assert.equal(contactCalls().length, 0);
+  assert.equal(emails().length, 2);
+  const audit = raw.prepare("SELECT * FROM audit_log WHERE entity = 'newsletter_test' ORDER BY id").all();
+  assert.deepEqual(audit.map(row => row.action), ['newsletter.test_attempt', 'newsletter.test_accepted']);
+  assert.doesNotMatch(JSON.stringify(audit), /Friday update|<script>|newsletter-test@example/);
+});
+
+test('newsletter test route fails closed for wrong origin, production, domains and ordinary Staff', async () => {
+  const env = testSendEnv();
+  const data = testAdmin('staff');
+  const get = (settings, origin = NEWSLETTER_ORIGIN, requestData = data) => getStaff({
+    request: new Request(origin + '/api/staff/newsletter-test'), env: settings, data: requestData,
+  });
+  assert.equal((await get(env)).status, 403);
+  assert.equal((await get(env, NEWSLETTER_ORIGIN, {})).status, 403);
+  assert.equal((await get({ ...env, ENVIRONMENT: 'production' })).status, 404);
+  assert.equal((await get({ ...env, NEWSLETTER_PREVIEW_ALLOWLIST: '@example.invalid' })).status, 404);
+  assert.equal((await get(env, SITE)).status, 404);
+  assert.equal((await get({ ...env, NEWSLETTER_TEST_SEND_ENABLED: '0' })).status, 404);
+  assert.equal(calls.length, 0);
 });
 const hook = (request, env = ON()) => postWebhook({ request, env });
 

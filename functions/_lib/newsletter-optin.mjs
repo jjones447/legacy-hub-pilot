@@ -18,7 +18,8 @@ import {
   NEWSLETTER_CONSENT_TEXT, NEWSLETTER_DEFAULT_SOURCE, NEWSLETTER_FOOTER_ADDRESS, NEWSLETTER_ORGANIZATION_NAME,
   newUnsubscribeToken, normalizeSubscriberEmail, validateNewsletter,
 } from './newsletter.mjs';
-import { sendEmail } from './email.js';
+import { canSendEmail, sendEmail } from './email.js';
+import { isNewsletterD1Only } from './newsletter-resend.mjs';
 
 export const CONFIRM_TTL_HOURS = 48;
 // An address that is already pending gets another email at most once per window, and at most
@@ -69,9 +70,19 @@ export function previewAllowlist(env) {
     .filter((entry) => ALLOW_ADDRESS.test(entry) || ALLOW_DOMAIN.test(entry));
 }
 
-export function isConfirmRecipientAllowed(env, email) {
+export function isNewsletterPreviewOrigin(env, origin) {
+  return env?.ENVIRONMENT === 'preview' && typeof origin === 'string'
+    && /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.pages\.dev$/.test(origin)
+    && origin === env.NEWSLETTER_TEST_ORIGIN;
+}
+
+export function isConfirmRecipientAllowed(env, email, origin) {
   if (env?.ENVIRONMENT === 'production') return true;
   const address = normalizeSubscriberEmail(email);
+  if (isNewsletterD1Only(env)) {
+    return isNewsletterPreviewOrigin(env, origin) && ALLOW_ADDRESS.test(address)
+      && previewAllowlist(env).includes(address);
+  }
   const at = address.indexOf('@');
   if (at < 1 || at !== address.lastIndexOf('@')) return false;
   const domain = address.slice(at);
@@ -140,7 +151,7 @@ const ok = () => ({ status: 200, body: { ...ACCEPTED_BODY } });
 // Never throws: a failed send or audit leaves the generic answer unchanged.
 async function deliver(db, env, { pendingId, email, firstName, token, origin }, fetchImpl) {
   try {
-    if (!isConfirmRecipientAllowed(env, email)) {
+    if (!isConfirmRecipientAllowed(env, email, origin)) {
       // Same generic answer to the form; nothing is sent. The audit names the pending id only.
       await db
         .prepare(`INSERT INTO audit_log (actor, action, entity, entity_id, after_json) VALUES ('system', 'newsletter.confirm_suppressed', 'email_subscriber_pending', ?, ?)`)
@@ -185,6 +196,8 @@ export async function handleNewsletterDoubleOptIn(db, body, context) {
   const externalRef = body.external_ref;
   const email = normalizeSubscriberEmail(body.email);
   const firstName = typeof body.first_name === 'string' && body.first_name.trim() ? body.first_name.trim() : null;
+
+  if (isNewsletterD1Only(env) && (!canSendEmail(env) || !isConfirmRecipientAllowed(env, email, origin))) return ok();
 
   await purgeStalePending(db, nowMs);
 
@@ -274,7 +287,7 @@ export async function handleNewsletterDoubleOptIn(db, body, context) {
 // 'invalid' covers malformed, unknown, expired and already-used tokens alike. subscriber
 // ({ id, email, first_name }) is returned to the endpoint only for the Resend sync; the endpoint
 // never puts it in a response.
-export async function confirmPendingSubscriber(db, token, { now = Date.now() } = {}) {
+export async function confirmPendingSubscriber(db, token, { now = Date.now(), recipientAllowed = () => true } = {}) {
   if (!isConfirmToken(token)) return { status: 'invalid' };
   const tokenHash = await hashConfirmToken(token);
   const nowText = sqlTime(now);
@@ -282,7 +295,7 @@ export async function confirmPendingSubscriber(db, token, { now = Date.now() } =
     .prepare(`SELECT id, email, first_name, external_ref FROM email_subscriber_pending WHERE confirm_token_hash = ? AND expires_at > ?`)
     .bind(tokenHash, nowText)
     .first();
-  if (!pending) return { status: 'invalid' };
+  if (!pending || !recipientAllowed(pending.email)) return { status: 'invalid' };
 
   const subscriberId = 'sub_' + crypto.randomUUID();
   let results;

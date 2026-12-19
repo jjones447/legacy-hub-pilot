@@ -586,7 +586,9 @@ test('staff console has a read-only Subscribers panel with search, counts and CS
   assert.match(panel, /id="subscribersStatusFilter"/);
   assert.match(panel, /<button type="button" class="btn btn-sm btn-plum" id="subscribersSearchBtn">Search subscribers<\/button>/);
   assert.match(panel, /<tbody id="subscribersTableBody">/);
-  assert.match(panel, /nothing here sends email/);
+  assert.match(panel, /Joining does not create a caregiver record/);
+  assert.match(html, /<form id="newsletterTestForm" hidden/);
+  assert.match(html, /Sends one copy to the configured test inbox/);
   assert.ok(html.indexOf('id="subscribersPanel"') < html.indexOf('id="recentChangesPanel"'), 'Change log and Site content stay last');
   const staff = read('staff.js');
   assert.match(staff, /loadWellnessCaregivers\(\),\s*loadSubscribers\(\)\s*\]\);/);

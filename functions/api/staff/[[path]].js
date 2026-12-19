@@ -11,6 +11,7 @@ import { getStaffMember, listStaff, updateStaffMember, createStaffMember } from 
 import { staffSeries, caregiversWithCheckins } from '../../_lib/wellness.js';
 import { _resetContentCache } from '../../_content.mjs';
 import { listSubscribers, subscribedForExport, subscribersCsv } from '../../_lib/newsletter.mjs';
+import { NEWSLETTER_TEST_PATH, newsletterTestSend } from '../../_lib/newsletter-test-send.mjs';
 import { staffCaregiverProfile, staffProfileSummary } from '../../_lib/caregiver-profile-staff.js';
 import * as journey from '../../_lib/journey-needs.mjs';
 import * as timeline from '../../_lib/journey-timeline.mjs';
@@ -74,6 +75,7 @@ export async function onRequestGet({ request, env, data }) {
   if (new URL(request.url).pathname.startsWith('/api/staff/support-requests')) return staffSupportRequest({request,env,data});
   try {
     const url = new URL(request.url);
+    if (url.pathname === NEWSLETTER_TEST_PATH) return await newsletterTestSend({ request, env, data });
     const pathSegments = url.pathname.split('/').filter(Boolean); // ['api', 'staff', 'queue'] or ['api', 'staff', 'caregiver', ':id']
 
     if (pathSegments.length < 3) {
@@ -487,6 +489,7 @@ export async function onRequestPost({ request, env, data }) {
   if (new URL(request.url).pathname.startsWith('/api/staff/support-requests')) return staffSupportRequest({request,env,data});
   try {
     const url = new URL(request.url);
+    if (url.pathname === NEWSLETTER_TEST_PATH) return await newsletterTestSend({ request, env, data });
     const pathSegments = url.pathname.split('/').filter(Boolean);
 
     if (pathSegments.length === 3 && pathSegments[2] === 'caregivers') {

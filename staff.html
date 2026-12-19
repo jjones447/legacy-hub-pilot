@@ -296,7 +296,7 @@
             <h4 class="m-0" id="subscribersHeading">Subscribers</h4>
             <a class="btn btn-sm btn-outline" id="subscribersCsvLink" href="/api/staff/subscribers.csv" download>Download CSV</a>
           </div>
-          <p class="small muted mb-12">People who joined the email list from the home page. This list is read-only: joining does not create a caregiver record, and nothing here sends email. Download CSV exports every currently subscribed address; each download is recorded in the audit log.</p>
+          <p class="small muted mb-12">People who joined the email list from the home page. Joining does not create a caregiver record. Download CSV exports every currently subscribed address, and each download is recorded in the audit log.</p>
           <p class="small" id="subscribersCounts" role="status" aria-live="polite">Loading subscribers…</p>
           <div class="staff-search-controls">
             <input type="search" id="subscribersSearchQuery" class="staff-search-input" placeholder="Search email or first name" aria-label="Search subscribers">
@@ -315,6 +315,16 @@
               </tbody>
             </table>
           </div>
+          <form id="newsletterTestForm" hidden aria-labelledby="newsletterTestHeading">
+            <h5 id="newsletterTestHeading">Send a newsletter test</h5>
+            <p class="small">Sends one copy to the configured test inbox.</p>
+            <label for="newsletterTestSubject">Subject</label>
+            <input id="newsletterTestSubject" name="subject" required maxlength="120">
+            <label for="newsletterTestText">Message</label>
+            <textarea id="newsletterTestText" name="text" rows="5" required maxlength="4000"></textarea>
+            <button type="submit" class="btn btn-sm btn-plum">Send test email</button>
+            <p class="small" id="newsletterTestStatus" role="status"></p>
+          </form>
         </div>
 
 
@@ -368,7 +378,7 @@
 <script src="app.js?v=9cc85060ca9b"></script>
 <script src="nav-v2.js"></script>
 <script src="staff-profile.js?v=00db1033fba9"></script>
-<script src="staff.js?v=62832f936c64"></script>
+<script src="staff.js?v=d7993d7b7475"></script>
 </body>
 </html>
 
