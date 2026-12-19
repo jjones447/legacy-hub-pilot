@@ -17,6 +17,8 @@ import { onRequestPost as postWebhook } from '../functions/api/webhooks/resend.j
 import { onRequestGet as getStaff, onRequestPost as postStaff } from '../functions/api/staff/[[path]].js';
 import { setVerifiedAccessStaffActor } from '../functions/_lib/agent-confirmation.mjs';
 import { onRequest as middleware } from '../functions/_middleware.js';
+import { onRequestPost as postSyntheticQa } from '../functions/api/newsletter/customer-test-qa.js';
+import { NEWSLETTER_QA_PATH } from '../functions/_lib/newsletter-customer-test-qa-auth.mjs';
 import { NEWSLETTER_FOOTER_ADDRESS, NEWSLETTER_ORGANIZATION_NAME, NEWSLETTER_CONSENT_TEXT } from '../functions/_lib/newsletter.mjs';
 import {
   confirmationEmail, confirmPendingSubscriber, handleNewsletterDoubleOptIn, hashConfirmToken, isConfirmToken,
@@ -190,6 +192,114 @@ function testSendRequest(payload, { site = NEWSLETTER_ORIGIN, origin = site } = 
 }
 
 const SCHEMA_STAFF = read('schema/0011_staff_member.sql').split('-- The people already')[0];
+
+const QA_ORIGIN = 'https://customer-test.legacy-hub-5qo.pages.dev';
+const QA_STAFF = 'newsletter-admin@customer-test.test';
+const QA_SERVICE = 'newsletter-synthetic-test.access';
+const QA_TEAM = 'newsletter-synthetic-test.cloudflareaccess.com';
+const QA_AUD = 'b'.repeat(64);
+const qaKeys = await crypto.subtle.generateKey(
+  { name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' },
+  true, ['sign', 'verify'],
+);
+const qaJwk = await crypto.subtle.exportKey('jwk', qaKeys.publicKey);
+async function qaJwt(overrides = {}) {
+  const b64 = object => Buffer.from(JSON.stringify(object)).toString('base64url');
+  const header = b64({ alg: 'RS256', kid: 'newsletter-fixture-key' });
+  const claims = b64({ iss: 'https://' + QA_TEAM, aud: QA_AUD, sub: '', common_name: QA_SERVICE,
+    exp: Math.floor(Date.now() / 1000) + 120, ...overrides });
+  const input = header + '.' + claims;
+  const signature = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', qaKeys.privateKey, new TextEncoder().encode(input));
+  return input + '.' + Buffer.from(signature).toString('base64url');
+}
+
+function syntheticQaFixture() {
+  raw.exec(SCHEMA_STAFF);
+  raw.prepare("INSERT INTO staff_member (email, role) VALUES (?, 'admin')").run(QA_STAFF);
+  fetchReply = url => {
+    assert.equal(url, 'https://' + QA_TEAM + '/cdn-cgi/access/certs');
+    return new Response(JSON.stringify({ keys: [{ ...qaJwk, kid: 'newsletter-fixture-key' }] }));
+  };
+  return {
+    LEGACY_DB: db, ENVIRONMENT: 'preview', CF_ACCESS_TEAM_DOMAIN: QA_TEAM, CF_ACCESS_AUD: QA_AUD,
+    NEWSLETTER_CUSTOMER_TEST_QA_ENABLED: '1', NEWSLETTER_CUSTOMER_TEST_QA_STAFF_EMAIL: QA_STAFF,
+    NEWSLETTER_CUSTOMER_TEST_QA_SERVICE_TOKEN_COMMON_NAME: QA_SERVICE,
+    NEWSLETTER_CUSTOMER_TEST_QA_RUN_ID: crypto.randomUUID(),
+    NEWSLETTER_CUSTOMER_TEST_QA_EXPIRES_AT: new Date(Date.now() + 60000).toISOString(),
+  };
+}
+
+function callSyntheticQa(env, token, options = {}) {
+  const { path = NEWSLETTER_QA_PATH, origin = QA_ORIGIN, originHeader = origin, body } = options;
+  const request = new Request(origin + path, {
+    method: 'POST', body,
+    headers: { Origin: originHeader, 'Sec-Fetch-Site': 'same-origin', 'Cf-Access-Jwt-Assertion': token },
+  });
+  const data = {};
+  return middleware({ request, env, data, next: () => path === NEWSLETTER_QA_PATH
+    ? postSyntheticQa({ request, env, data }) : new Response('other handler reached') });
+}
+
+test('signed Newsletter QA captures two messages, verifies unsubscribe refusal, and cleans only its synthetic fixture', async () => {
+  const env = syntheticQaFixture();
+  Object.defineProperty(env, 'EMAIL_API_KEY', { get() { throw new Error('QA opened the outbound key'); } });
+  raw.prepare(`INSERT INTO email_subscriber_pending
+    (id,email,source,external_ref,consent_text,confirm_token_hash,expires_at,last_sent_at)
+    VALUES ('unrelated-pending','unrelated@example.invalid','fixture','outside','fixture consent',?,'2020-01-01','2020-01-01')`)
+    .run('a'.repeat(64));
+  const token = await qaJwt();
+  const response = await callSyntheticQa(env, token);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    ok: true, confirmation: 'captured', test_send: 'captured', post_unsubscribe: 'refused', fixture: 'removed',
+  });
+  assert.equal(response.headers.get('set-cookie'), null);
+  assert.equal(count('email_subscriber'), 0);
+  assert.deepEqual(rows('email_subscriber_pending').map(row => row.id), ['unrelated-pending']);
+  const audit = raw.prepare('SELECT action, after_json FROM audit_log ORDER BY id').all();
+  assert.deepEqual(audit.map(row => row.action), [
+    'newsletter.qa_attempt', 'newsletter.pending', 'newsletter.qa_confirm_capture',
+    'newsletter.confirm', 'newsletter.qa_test_attempt', 'newsletter.qa_test_capture', 'newsletter.unsubscribe',
+  ]);
+  assert.doesNotMatch(JSON.stringify(audit), /provider_accepted|token|@customer-test\.test/);
+  assert.equal((await callSyntheticQa(env, token)).status, 409);
+  assert.equal(emails().length, 0);
+  assert.equal(contactCalls().length, 0);
+});
+
+test('Newsletter QA refuses production, malformed auth, unentitled admins and use of the service identity on other routes', async () => {
+  const env = syntheticQaFixture();
+  const token = await qaJwt();
+  assert.equal((await callSyntheticQa({ ...env, ENVIRONMENT: 'production' }, token)).status, 404);
+  assert.equal((await callSyntheticQa(env, token, { origin: SITE })).status, 404);
+  assert.equal((await callSyntheticQa(env, token, { path: '/api/intake' })).status, 403);
+  assert.equal((await callSyntheticQa(env, token, { path: '/api/staff/newsletter-test' })).status, 403);
+  assert.equal((await callSyntheticQa({ ...env, NEWSLETTER_CUSTOMER_TEST_QA_ENABLED: '0' }, token,
+    { path: '/api/intake' })).status, 403);
+  assert.equal((await callSyntheticQa(env, 'invalid-jwt')).status, 403);
+  assert.equal((await callSyntheticQa(env, await qaJwt({ email: QA_STAFF }))).status, 403);
+  assert.equal((await callSyntheticQa(env, await qaJwt({ sub: 'wrong-subject' }))).status, 403);
+  assert.equal((await callSyntheticQa(env, token, { originHeader: SITE })).status, 403);
+  assert.equal((await callSyntheticQa(env, token, { body: '{}' })).status, 403);
+  raw.prepare("UPDATE staff_member SET role = 'staff' WHERE email=?").run(QA_STAFF);
+  assert.equal((await callSyntheticQa(env, token)).status, 403);
+  assert.equal(count('audit_log'), 0);
+  assert.equal(emails().length, 0);
+});
+
+test('Newsletter QA cleans a partial pending signup after an injected database failure', async () => {
+  const env = syntheticQaFixture();
+  raw.exec(`CREATE TRIGGER fail_qa_confirmation BEFORE INSERT ON email_subscriber
+    BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`);
+  const token = await qaJwt();
+  const result = await callSyntheticQa(env, token);
+  assert.equal(result.status, 503);
+  assert.deepEqual(await result.json(), { ok: false, error: 'qa_unconfirmed' });
+  assert.equal(count('email_subscriber_pending'), 0);
+  assert.equal(count('email_subscriber'), 0);
+  assert.equal((await callSyntheticQa(env, token)).status, 409);
+  assert.equal(emails().length, 0);
+});
 
 test('D1-only opt-in uses only the sending credential and scopes preview enrollment to one exact host and address', async () => {
   const env = testSendEnv();

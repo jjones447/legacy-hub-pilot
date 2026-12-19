@@ -149,7 +149,7 @@ const ok = () => ({ status: 200, body: { ...ACCEPTED_BODY } });
 
 // Sends the confirmation email and records the provider outcome against the pending id.
 // Never throws: a failed send or audit leaves the generic answer unchanged.
-async function deliver(db, env, { pendingId, email, firstName, token, origin }, fetchImpl) {
+async function deliver(db, env, { pendingId, email, firstName, token, origin }, fetchImpl, simulated) {
   try {
     if (!isConfirmRecipientAllowed(env, email, origin)) {
       // Same generic answer to the form; nothing is sent. The audit names the pending id only.
@@ -166,8 +166,8 @@ async function deliver(db, env, { pendingId, email, firstName, token, origin }, 
       : providerStatus === 0 ? 'email_not_configured' : 'provider_rejected';
     await db
       .prepare(`INSERT INTO audit_log (actor, action, entity, entity_id, after_json) VALUES ('system', ?, 'email_subscriber_pending', ?, ?)`)
-      .bind(sent.ok ? 'newsletter.confirm_emailed' : 'newsletter.confirm_email_failed', pendingId,
-        JSON.stringify({ provider_status: providerStatus, reason }))
+      .bind(simulated ? 'newsletter.qa_confirm_capture' : sent.ok ? 'newsletter.confirm_emailed' : 'newsletter.confirm_email_failed',
+        pendingId, JSON.stringify(simulated ? { captured: sent.ok } : { provider_status: providerStatus, reason }))
       .run();
   } catch (error) {
     console.error('newsletter confirmation delivery audit unavailable:', error instanceof Error ? error.name : typeof error);
@@ -183,12 +183,14 @@ function schedule(context, promise) {
 }
 
 // POST /api/intake, kind 'newsletter', with NEWSLETTER_DOUBLE_OPTIN on.
-// context: { env, origin, waitUntil?, fetchImpl?, now? }
+// The isolated QA caller supplies its own capturing transport and skips the ambient retention sweep.
 export async function handleNewsletterDoubleOptIn(db, body, context) {
   const err = validateNewsletter(body);
   if (err) return { status: 400, body: { ok: false, error: err } };
 
   const { env, origin } = context;
+  const simulated = context.simulated === true;
+  if (simulated && typeof context.fetchImpl !== 'function') throw new Error('Missing QA capture transport');
   const fetchImpl = context.fetchImpl ?? fetch;
   const nowMs = context.now ?? Date.now();
   const now = sqlTime(nowMs);
@@ -199,7 +201,7 @@ export async function handleNewsletterDoubleOptIn(db, body, context) {
 
   if (isNewsletterD1Only(env) && (!canSendEmail(env) || !isConfirmRecipientAllowed(env, email, origin))) return ok();
 
-  await purgeStalePending(db, nowMs);
+  if (!simulated) await purgeStalePending(db, nowMs);
 
   // A replay of the same form submission, wherever it landed.
   const dup = await db
@@ -278,7 +280,7 @@ export async function handleNewsletterDoubleOptIn(db, body, context) {
     }
   }
 
-  const delivery = schedule(context, deliver(db, env, { pendingId, email, firstName: nameForEmail, token, origin }, fetchImpl));
+  const delivery = schedule(context, deliver(db, env, { pendingId, email, firstName: nameForEmail, token, origin }, fetchImpl, simulated));
   if (delivery) await delivery;
   return ok();
 }

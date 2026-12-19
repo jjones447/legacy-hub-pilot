@@ -269,7 +269,7 @@ def deployment_by_id(path, deployment_id):
 
 
 def refuse_customer_test_auth_in_production(env_vars):
-    require(not any(key.startswith("PORTAL_CUSTOMER_TEST_QA_") for key in (env_vars or {})),
+    require(not any(key.startswith(("PORTAL_CUSTOMER_TEST_QA_", "NEWSLETTER_CUSTOMER_TEST_QA_")) for key in (env_vars or {})),
             "Customer-Test QA authentication settings must be absent in production")
 
 
