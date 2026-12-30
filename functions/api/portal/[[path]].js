@@ -5,7 +5,7 @@ import { getRespiteQaActor, isRespiteQaRequest, isRespiteQaStaffServiceActor, re
   respiteQaPortalPath } from '../../_lib/respite-qa-qualification.mjs';
 import { respiteTrialFixtureIsActive } from '../../_lib/respite-trial-write.mjs';
 import {portalSessionValue, supportSessionProof, matchesSupportSession} from '../../_lib/support-session-proof.mjs';
-import { testInboxCapture, insertCapturedToken, deliverCapturedToken } from '../../_lib/portal-test-inbox.mjs';
+import { testInboxCapture, insertCapturedToken, deliverCapturedToken, rehearsalRedemption } from '../../_lib/portal-test-inbox.mjs';
 import { CUSTOMER_TEST_QA_SESSION_PATH, CUSTOMER_TEST_QA_SESSION_PREFIX,
   customerTestQaActor, customerTestFixtureActive, auditCustomerTestQaLogin } from '../../_lib/customer-test-qa.mjs';
 // GET/POST /api/portal/[[path]] — Magic-link authentication and gated caregiver portal API endpoints (slice 09).
@@ -290,9 +290,11 @@ function matchesProfileSession(request, owner) {
 
 async function redeemToken(token, env, secret, request) {
   const tokenHash = await sha256(token);
-  const tokenRow = await env.LEGACY_DB
+  const ordinary = await env.LEGACY_DB
     .prepare(`SELECT caregiver_id, used, expires_at FROM portal_token WHERE token_hash = ?`)
     .bind(tokenHash).first();
+  const rehearsal = ordinary ? null : await rehearsalRedemption(request, env, tokenHash);
+  const tokenRow = ordinary ?? rehearsal?.row;
   if (!tokenRow) return htmlErrorPage('This access link is unrecognized or has been revoked.');
   if (tokenRow.used === 1) return htmlErrorPage('This access link has already been used.');
   const expiresAtMs = Date.parse(tokenRow.expires_at.replace(' ', 'T') + 'Z');
@@ -301,7 +303,7 @@ async function redeemToken(token, env, secret, request) {
   if (!await hasNonarchivedCaregiver(env.LEGACY_DB, caregiverId)) return htmlErrorPage('This access link is unrecognized or has been revoked.');
   // Preserve the exact one-winner claim and current identity fence. Ambiguous
   // commit metadata remains fail-closed; never reset used after an unknown save.
-  const claim = await env.LEGACY_DB
+  const claim = rehearsal ? await rehearsal.claim() : await env.LEGACY_DB
     .prepare(`UPDATE portal_token SET used = 1 WHERE token_hash = ? AND used = 0 AND caregiver_id = ?
                   AND EXISTS (SELECT 1 FROM caregiver WHERE id = portal_token.caregiver_id AND status != 'archived')`)
     .bind(tokenHash, caregiverId).run();

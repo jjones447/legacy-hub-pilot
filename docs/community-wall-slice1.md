@@ -254,3 +254,40 @@ normalization. Report only aggregate counts.
 
 Post, report and review timestamps use Central Time (America/Chicago), including
 daylight saving. No email, Worker or browser session is started by this helper.
+
+## Two-member rehearsal on Customer-Test
+
+Use this only in an approved synthetic rehearsal. The operator must first verify
+the serving revision, isolated preview binding, rollback point and authorized
+test roster. Stop if another deployment could read the fixtures or if the
+database contains real records. Keep outbound mail unavailable. The existing
+preview portal opt-in is required, but the second sign-in refuses a configured
+mail provider key.
+
+The second entry is off by default. Enable it only for a designated human
+test admin who also has an active Wall moderator grant. Configure one fixed
+second fictional member through the approved private configuration process.
+Both configured members must be distinct active synthetic Sanctuary members,
+have both test tags and have separate, unique email addresses. The second
+member may be the approved practice author. Seeding posts does not grant a
+login. Never place binding values, sign-in links or browser sessions in a
+ticket, screenshot or chat.
+
+1. In browser profile A, sign in to **Staff** and choose **Open Test Caregiver
+   Portal**. Choose **Continue** and check the first fictional member.
+2. In a separate browser profile B with no caregiver signed in, the designated
+   human signs in to **Staff** and chooses **Open second test caregiver**, then
+   **Continue**. Confirm a different fictional member. Two tabs in one profile
+   share cookies. Stop if the button is missing or either identity differs.
+   Do not request an emailed link. Each button uses the controlled inbox.
+3. In **Community wall**, create a separate fictional rehearsal post. Confirm
+   only its author has owner controls. Use the other account to report it,
+   verify the Staff queue, and verify that signing out of one member leaves
+   the other signed in. Leave the three practice posts for the visit alone.
+   Repeat on phone and desktop, recording only aggregate results.
+4. Sign out of both caregiver sessions and the Staff sessions. Disable the
+   second entry and remove the temporary configuration through the approved
+   rollback procedure. Confirm the second entry is unavailable and the original
+   test entry still works. Disabling entry prevents new second logins. Existing
+   sessions still require sign-out. Reconcile any outstanding links before
+   re-enabling entry.

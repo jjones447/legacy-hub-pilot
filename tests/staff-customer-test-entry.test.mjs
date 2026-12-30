@@ -7,14 +7,17 @@ const origin = 'https://customer-test.legacy-hub-5qo.pages.dev';
 const source = readFileSync(new URL('../staff.js', import.meta.url), 'utf8');
 const page = readFileSync(new URL('../staff.html', import.meta.url), 'utf8');
 
-function fixture({ host = origin, role = 'admin', status = 'active', link = origin + '/api/portal/verify?token=fictional' } = {}) {
+function fixture({ rehearsal = false, host = origin, role = 'admin', status = 'active', link = origin + '/api/portal/verify?token=fictional' } = {}) {
   const panel = { hidden: true };
   const button = { disabled: false };
+  const secondPanel = { hidden: true };
+  const secondButton = { id:'openWallRehearsal', disabled:false };
   const message = { textContent: '' };
   const requests = [];
   const navigations = [];
   const elements = new Map([
     ['testCaregiverPortal', panel],
+    ['wallRehearsalEntry', secondPanel],
     ['testCaregiverPortalStatus', message],
   ]);
   const context = vm.createContext({
@@ -28,11 +31,12 @@ function fixture({ host = origin, role = 'admin', status = 'active', link = orig
       requests.push({ path, options });
       return { ok: true, async json() { return { ok: true, delivery: 'controlled_test_capture', link }; } };
     },
-    testIdentity: { role, status },
+    testIdentity: { role, status }, rehearsal,
   });
   context.window = context;
-  vm.runInContext(source + '\nstaffMe = testIdentity; updatePeopleAddActions();', context);
-  return { panel, button, message, requests, navigations,
+  vm.runInContext(source + '\nstaffMe = testIdentity; wallRehearsal = rehearsal; updatePeopleAddActions();', context);
+  return { panel, button, message, requests, navigations, secondPanel,
+    clickSecond: () => context.openTestCaregiverPortal({ currentTarget: secondButton }),
     click: () => context.openTestCaregiverPortal({ currentTarget: button }) };
 }
 
@@ -62,4 +66,27 @@ test('an unexpected link is never opened or included in the error message', asyn
   assert.equal(view.button.disabled, false);
   assert.match(view.message.textContent, /Could not open/);
   assert.doesNotMatch(view.message.textContent, /fictional|example\.invalid/);
+});
+
+test('the second entry requires server availability and cannot select a caregiver', async () => {
+  assert.match(page, /id="wallRehearsalEntry" hidden/);
+  assert.match(page, /id="openWallRehearsal"[^>]*>Open second test caregiver/);
+  for (const options of [{}, {rehearsal:true, role:'staff'}, {rehearsal:true, status:'inactive'},
+    {rehearsal:true, host:'https://staging.legacy-hub-5qo.pages.dev'}]) {
+    const view = fixture(options);
+    assert.equal(view.secondPanel.hidden, true);
+    await view.clickSecond();
+    assert.equal(view.requests.length, 0);
+  }
+  const view = fixture({rehearsal:true});
+  assert.equal(view.secondPanel.hidden, false);
+  await Promise.all([view.clickSecond(), view.click(), view.clickSecond()]);
+  assert.equal(view.requests.length, 1);
+  assert.equal(view.requests[0].path, '/api/staff/test-inbox');
+  assert.deepEqual(JSON.parse(view.requests[0].options.body), {action:'request_rehearsal'});
+  assert.deepEqual(view.navigations, [origin + '/api/portal/verify?token=fictional']);
+  const bad = fixture({rehearsal:true, link:origin + '/api/portal/verify?token=fictional&extra=1'});
+  await bad.clickSecond();
+  assert.equal(bad.navigations.length, 0);
+  assert.doesNotMatch(bad.message.textContent, /fictional/);
 });
