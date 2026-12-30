@@ -8,7 +8,8 @@ fixture_access is the observed ability to use Wall fixtures on each deployment,
 not an inference from alias removal. The active URL needs a separate check of
 its other hosts. Production is compared by the launcher's opaque fingerprint.
 Before baseline, the custodian verifies the export and fingerprints the existing
-caregiver rows. Between baseline and Wall it applies the reviewed additive SQL
+rows. Baseline verifies the existing Wall-off deployment without uploading.
+Between baseline and Wall the custodian applies the reviewed additive SQL
 and two fixtures separately. This tool never writes to D1, even on rollback.
 upload(argv, cwd) runs the pinned Pages CLI under that same scoped account and
 returns the resulting deployment UUID. The custodian serializes the operation.
@@ -28,6 +29,11 @@ import shutil
 import tempfile
 
 BRANCH = "customer-test"
+# The incumbent is the recovery point. Restore its sealed bytes on the same
+# branch and preview D1, never the old deployment's environment or database.
+ROLLBACK_ID = "5488f8fd-8f09-4d1a-abfd-0e9d484e5514"
+ROLLBACK_SHA = "ffe8c0327462ccaccb5d2bd4fc0fba9e2d78b223"
+WALL_SHA = "25e7d1c2ec9c02841ca38c2f81015ad34444230a"
 PREVIEW_DB = "42be536c-e354-44c7-b246-2dcac18d8ac6"
 PRODUCTION_DB = "3c06c3cb-e1a6-426c-ad85-0b8c94616ed2"
 SCHEMA = Path(__file__).resolve().parents[1] / "schema/candidates/community_wall.sql"
@@ -48,7 +54,9 @@ def validate_scope(g, s, op):
     g.matched(g.DIGEST, s["backup_digest"], "approved export proof")
     g.matched(g.DIGEST, s["production_digest"], "unchanged production fingerprint")
     g.matched(g.UUID, s["previous"], "prior deployment")
-    g.matched(g.SHA, s["sha"], "reviewed release SHA")
+    g.require(s["sha"] == (WALL_SHA if op == "wall" else ROLLBACK_SHA), "Unapproved release SHA")
+    if op != "rollback":
+        g.require(s["previous"] == ROLLBACK_ID, "Expected pinned Wall-off deployment")
     g.matched(g.DIGEST, s["artifact"], "reviewed bundle")
     g.require(g.utc(s["valid_from"]) <= datetime.now(timezone.utc) < g.utc(s["valid_until"]),
               "Outside approved TEST window")
@@ -126,6 +134,11 @@ def inspect_state(g, state, s, expected, baseline, *, after=False):
     g.require(check_flags(g, configs["preview"], s) == (s["operation"] == "wall"),
               "Wrong Wall mode in preview defaults")
     check_database(g, state["database"], s, baseline)
+    # The pinned pre-Wall build cannot revoke Wall sessions. The custodian
+    # clears them separately before activation and confirms cleanup on restore.
+    if (s["operation"] == "wall" and not after) or (s["operation"] == "rollback" and after):
+        g.require(state["database"]["wall_sessions_clear"] is True,
+                  "Outstanding Wall sessions must be invalidated")
     history = state["deployments"]
     g.require(isinstance(history, list), "Deployment inventory required")
     records, aliases = {}, []
@@ -149,17 +162,25 @@ def inspect_state(g, state, s, expected, baseline, *, after=False):
             wall = check_flags(g, row, s)
             if uid == expected:
                 active = (sha, wall)
-                g.require(row["other_hosts_denied"] is True and row["fixture_access"] is wall,
+                # A failed Wall availability check must not block recovery.
+                # Missing/ambiguous evidence and other reachable hosts still stop it.
+                access = row["fixture_access"]
+                unavailable = not after and s["operation"] == "rollback" and wall and access is False
+                g.require(row["other_hosts_denied"] is True and (access is wall or unavailable),
                           "Unverified Wall access on active host or alternate URLs")
             if baseline and uid == baseline["deployment"]:
                 g.require(sha == baseline["sha"] and not wall, "Rollback copy changed")
     g.require(aliases == [expected], "TEST alias moved or ambiguous")
     if baseline:
         g.require(baseline["deployment"] in records, "Rollback copy missing")
-    if after:
+    if s["operation"] == "baseline":
+        g.require(active == (ROLLBACK_SHA, False), "Wrong Wall-off source")
+    elif after:
         g.require(active == (s["sha"], s["operation"] == "wall"), "Wrong installed revision or Wall mode")
     else:
-        g.require(active[1] == (s["operation"] == "rollback"), "Wrong prior Wall mode")
+        prior_wall = s["operation"] == "rollback"
+        g.require(active == (WALL_SHA if prior_wall else ROLLBACK_SHA, prior_wall),
+                  "Wrong prior Wall revision or mode")
     return records
 
 
@@ -170,9 +191,10 @@ def baseline_copy(g, args, s):
     g.require(args.baseline is not None, "Verified rollback receipt required")
     raw = args.baseline.read_bytes()
     b = json.loads(raw)
-    g.require(g.object_hash(raw) == s["baseline_digest"] and b["standing_test_version"] == 2
+    g.require(g.object_hash(raw) == s["baseline_digest"] and b["standing_test_version"] == 3
               and b["target"] == TARGET and b["operation"] == "baseline" and b["status"] == "verified"
-              and b["wall"] is False and b["previous"] != b["deployment"] and "run_id" not in b
+              and b["wall"] is False and b["previous"] == b["deployment"] == ROLLBACK_ID
+              and b["sha"] == ROLLBACK_SHA and b["rollback"] == ROLLBACK_ID and "run_id" not in b
               and identity(b) == identity(s) and g.utc(b["verified_at"]) <= datetime.now(timezone.utc),
               "Unverified or unrelated baseline receipt")
     g.matched(g.UUID, b["previous"], "pre-baseline deployment")
@@ -218,9 +240,9 @@ def run(g, args, custodian):
         launcher_scope(g, s)
         state = custodian.inspect()
     prior = inspect_state(g, state, s, s["previous"], baseline)
-    receipt = dict(identity(s), standing_test_version=2, target=TARGET, operation=args.operation,
+    receipt = dict(identity(s), standing_test_version=3, target=TARGET, operation=args.operation,
                    artifact=s["artifact"], sha=s["sha"], previous=s["previous"],
-                   rollback=baseline["deployment"] if baseline else None,
+                   rollback=ROLLBACK_ID,
                    wall=args.operation == "wall", status="plan" if planning else "pending")
 
     with args.receipt.open("xb") as out:
@@ -235,6 +257,18 @@ def run(g, args, custodian):
         if planning:
             return
         access = g.test_access()
+        if args.operation == "baseline":
+            # Record the live incumbent only after a fresh post-smoke read.
+            g.smoke(s["origin"], access=access)
+            current = inspect_state(g, custodian.inspect(), s, ROLLBACK_ID, None)
+            g.require(current == prior and custodian.authorize() == s, "Preflight or approval changed")
+            launcher_scope(g, s)
+            validate_scope(g, s, args.operation)
+            bundle(g, args.artifact, s)
+            receipt.update(deployment=ROLLBACK_ID, status="verified",
+                           verified_at=datetime.now(timezone.utc).isoformat())
+            record()
+            return
         if args.operation == "wall":
             g.smoke(s["origin"], access=access)
         with tempfile.TemporaryDirectory() as tmp:

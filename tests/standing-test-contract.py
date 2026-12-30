@@ -23,7 +23,7 @@ STAGING_ORIGIN = "https://staging.caregiversanctuary.org"
 STAGING_ALIAS = "https://staging.legacy-hub-5qo.pages.dev"
 PROJECT = "11111111-1111-4111-8111-111111111111"
 DB = trial.PREVIEW_DB
-START = "22222222-2222-4222-8222-222222222222"
+START = trial.ROLLBACK_ID
 OLD = "33333333-3333-4333-8333-333333333333"
 NEW = "44444444-4444-4444-8444-444444444444"
 RESTORED = "55555555-5555-4555-8555-555555555555"
@@ -57,7 +57,7 @@ def inventory():
                          "preserved_count": 21, "preserved_digest": "e"*64, "original_wall_eligible": 0,
                          "total": 21, "eligible_fixtures": 0, "migration": None, "other_fixture_access": False},
             "complete": True, "access_enforced": True, "account": "a"*32,
-            "deployments": [deployment(START, "3"*40, False)]}
+            "deployments": [deployment(START, trial.ROLLBACK_SHA, False)]}
 
 
 class StandingTest(InPlaceChecks, unittest.TestCase):
@@ -85,7 +85,7 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         self.op = operation
         self.receipt = self.root / (operation + ".json")
         self.bundle = self.root / ("wall" if operation == "wall" else "base")
-        sha = ("1" if operation == "wall" else "2") * 40
+        sha = trial.WALL_SHA if operation == "wall" else trial.ROLLBACK_SHA
         assets = self.bundle / "assets"
         if not assets.exists():
             assets.mkdir(parents=True)
@@ -98,7 +98,7 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         db = self.state["database"]
         proof = gate.object_hash(gate.stable_json(db["backup"]))
         if operation == "wall":
-            db.update(total=23, eligible_fixtures=2, distinct_approved_pair=True,
+            db.update(total=23, eligible_fixtures=2, distinct_approved_pair=True, wall_sessions_clear=True,
                       migration={"database": DB, "additive_only": True, "backup_digest": proof,
                                  "schema_sha256": gate.object_hash(trial.SCHEMA.read_bytes()),
                                  "applied_at": now.isoformat()})
@@ -117,7 +117,7 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         self.assertEqual(gate.verified_artifact(Path(cwd), self.scope["sha"]), self.scope["artifact"])
         self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "pending")
         records = self.state["deployments"]
-        self.previous = {"baseline": OLD, "wall": NEW, "rollback": RESTORED}[self.op]
+        self.previous = {"wall": NEW, "rollback": RESTORED}[self.op]
         for row in records:
             if TEST_ORIGIN in row["aliases"]:
                 row["aliases"] = []
@@ -141,15 +141,15 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
             check.assert_called_with(TEST_ORIGIN, access=("mock", "sample"))
         return json.loads(self.receipt.read_bytes())
 
-    def test_first_copy_wall_then_reinstall_exact_rollback(self):
-        for op, uid, prior in [("baseline", OLD, START), ("wall", NEW, OLD), ("rollback", RESTORED, NEW)]:
+    def test_pin_wall_then_reinstall_exact_rollback(self):
+        for op, uid, prior in [("baseline", START, START), ("wall", NEW, START), ("rollback", RESTORED, NEW)]:
             self.use(op)
             receipt = self.invoke()
             self.assertEqual(receipt["status"], "verified")
             self.assertEqual(receipt["wall"], op == "wall")
             self.assertEqual(receipt["deployment"], uid)
             self.assertEqual(receipt["previous"], prior)
-            self.assertEqual(receipt["rollback"], OLD if op != "baseline" else None)
+            self.assertEqual(receipt["rollback"], START)
             self.assertNotIn("run_id", receipt)
             self.assertNotIn("sample", str(receipt))
             for target in ("test", "production"):
@@ -160,7 +160,7 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
             path.write_bytes(gate.stable_json(altered))
             with self.assertRaises(gate.Refusal):
                 gate.verified_receipt(path, "test", receipt["sha"], receipt["artifact"], "123")
-        self.assertEqual(self.runner.upload.call_count, 3)
+        self.assertEqual(self.runner.upload.call_count, 2)
 
     def test_plan_never_uses_launcher_and_is_not_evidence(self):
         with self.assertRaisesRegex(SystemExit, "launcher"):
@@ -169,7 +169,7 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         snapshot.write_bytes(gate.stable_json({"scope": self.scope, "state": self.state}))
         self.assertEqual(self.invoke("--plan", str(snapshot))["status"], "plan")
         self.assertFalse(self.runner.mock_calls)
-        self.previous = OLD
+        self.previous = START
         self.use("wall")
         with self.assertRaisesRegex(SystemExit, "baseline"):
             self.invoke()
@@ -240,11 +240,11 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
     def test_failed_smoke_cannot_be_used_as_verified_baseline(self):
         with self.assertRaises(SystemExit):
             self.invoke(smoke=gate.Refusal("failed"))
-        self.assertEqual(json.loads(self.base.read_bytes())["status"], "uploaded")
+        self.assertEqual(json.loads(self.base.read_bytes())["status"], "pending")
         self.use("wall")
         with self.assertRaises(SystemExit):
             self.invoke()
-        self.assertEqual(self.runner.upload.call_count, 1)
+        self.runner.upload.assert_not_called()
 
     def test_rollback_unavailable_or_prior_alias_changed(self):
         self.invoke()
@@ -252,19 +252,22 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         for field, value in (("aliases", []), ("environment", "production"),
                              ("env_vars", config(True)["env_vars"]), ("id", NEW),
                              ("latest_stage", {"status": "failure"})):
-            with self.subTest(field=field), patch.dict(self.state["deployments"][1], {field: value}), self.assertRaises(SystemExit):
+            with self.subTest(field=field), patch.dict(self.state["deployments"][0], {field: value}), self.assertRaises(SystemExit):
                 self.invoke()
         self.base.write_bytes(self.base.read_bytes() + b" ")
         with self.assertRaises(SystemExit):
             self.invoke()
-        self.assertEqual(self.runner.upload.call_count, 1)
+        self.runner.upload.assert_not_called()
 
-    def test_first_copy_rejects_an_unapproved_prior_revision(self):
-        self.invoke()
-        self.receipt = self.root / "again.json"
-        with self.assertRaisesRegex(SystemExit, "alias"):
+    def test_baseline_requires_full_id_source_and_never_uploads(self):
+        prior = self.state["deployments"][0]
+        wrong = START[:8] + OLD[8:]
+        with patch.dict(self.scope, {"previous": wrong}), patch.dict(prior, {"id": wrong}), self.assertRaises(SystemExit):
             self.invoke()
-        self.assertEqual(self.runner.upload.call_count, 1)
+        with patch.dict(prior["deployment_trigger"]["metadata"], {"commit_hash": "9"*40}), self.assertRaises(SystemExit):
+            self.invoke()
+        self.assertEqual(self.invoke()["deployment"], START)
+        self.runner.upload.assert_not_called()
 
     def test_rollback_rejects_different_bytes_and_mismatched_deployment(self):
         self.invoke()
@@ -273,10 +276,10 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         self.use("rollback")
         with patch.dict(self.scope, {"artifact": "0"*64}), self.assertRaisesRegex(SystemExit, "original sealed"):
             self.invoke()
-        self.state["deployments"][1]["deployment_trigger"]["metadata"]["commit_hash"] = "9"*40
+        self.state["deployments"][0]["deployment_trigger"]["metadata"]["commit_hash"] = "9"*40
         with self.assertRaisesRegex(SystemExit, "Rollback copy"):
             self.invoke()
-        self.assertEqual(self.runner.upload.call_count, 2)
+        self.assertEqual(self.runner.upload.call_count, 1)
 
     def test_baseline_receipt_changed_during_either_smoke(self):
         self.invoke()
@@ -290,7 +293,7 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
                     self.base.write_bytes(original + b" ")
             with self.subTest(change_at=change_at), self.assertRaisesRegex(SystemExit, "baseline"):
                 self.invoke(smoke=mutate)
-            self.assertEqual(self.runner.upload.call_count, change_at)
+            self.assertEqual(self.runner.upload.call_count, change_at - 1)
             self.base.write_bytes(original)
             self.receipt = self.root / "second.json"
 
@@ -315,8 +318,8 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
             self.state["deployments"][-1]["env_vars"]["EMAIL_API_KEY"] = {}
         with self.assertRaises(SystemExit):
             self.invoke(smoke=drift)
-        self.assertEqual(json.loads(self.base.read_bytes())["status"], "uploaded")
-        self.assertEqual(self.runner.upload.call_count, 1)
+        self.assertEqual(json.loads(self.base.read_bytes())["status"], "pending")
+        self.runner.upload.assert_not_called()
 
 
     def test_standing_credentials_only_from_bounded_private_pipe(self):

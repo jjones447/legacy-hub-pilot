@@ -10,7 +10,10 @@ bounded JSON reader and existing D1 binding. The local portal and Staff pages in
 Only the Customer-Test preview origin is eligible. The wall flag
 `PORTAL_COMMUNITY_WALL_ENABLED` defaults off. Existing preview portal opt-in is
 required. Development console and respite qualification modes are excluded.
-No mail is generated. Use only a verified isolated synthetic database.
+No mail is generated. Only the approved fictional members may use the Wall.
+For the [in-place Customer-Test rehearsal](operations/governed-deploy.md#in-place-customer-test),
+preserve existing trial records and verify they cannot participate in the Wall.
+Keep standalone database qualification on isolated synthetic copies.
 
 The candidate DDL in `schema/candidates/community_wall.sql` depends on the
 caregiver and Staff tables. It contains no grants or seed identities.
@@ -205,8 +208,9 @@ this history. No migration or retention period is approved by this candidate.
 ## Customer-Test practice posts
 
 Only the authorized operator should use this during the agreed installation window.
-Verify the Customer-Test Pages revision, isolated synthetic D1 binding and rollback
-plan first. Stop on any mismatch, production binding or real records. Reconcile
+Verify the Customer-Test Pages revision, preview D1 binding and rollback
+plan first. Stop on any mismatch, production binding or non-fictional practice
+account. Leave prior trial data outside the rehearsal. Reconcile
 the active `staff_member` roster and enabled `community_wall_moderator` rows
 separately. These commands cannot grant access or create accounts.
 
@@ -258,9 +262,9 @@ daylight saving. No email, Worker or browser session is started by this helper.
 ## Two-member rehearsal on Customer-Test
 
 Use this only in an approved synthetic rehearsal. The operator must first verify
-the serving revision, isolated preview binding, rollback point and authorized
-test roster. Stop if another deployment could read the fixtures or if the
-database contains real records. Keep outbound mail unavailable. The existing
+the serving revision, preview binding, rollback point and authorized
+test roster. Stop if another deployment can access the fixtures, if that
+check is inconclusive, or if an existing record becomes Wall-eligible. Keep outbound mail unavailable. The existing
 preview portal opt-in is required, but the second sign-in refuses a configured
 mail provider key.
 

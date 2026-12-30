@@ -60,7 +60,7 @@ class InPlaceChecks:
                            ("eligible_fixtures", 3), ("preserved_digest", "c"*64)):
             with self.subTest(key=key), patch.dict(db, {key: value}), self.assertRaises(SystemExit):
                 self.invoke()
-        self.assertEqual(self.runner.upload.call_count, 1)
+        self.runner.upload.assert_not_called()
 
     def test_shared_project_requires_independent_evidence_for_other_previews(self):
         old = {"id": "88888888-8888-4888-8888-888888888888", "environment": "preview",
@@ -86,4 +86,47 @@ class InPlaceChecks:
             self.state["production_digest"] = "d"*64
         with self.assertRaises(SystemExit):
             self.invoke(smoke=drift)
+        self.runner.upload.assert_not_called()
+
+    def test_explicitly_unavailable_wall_can_still_roll_back(self):
+        self.invoke()
+        self.use("wall")
+        self.invoke()
+        self.use("rollback")
+        active = self.state["deployments"][-1]
+        active["fixture_access"] = False
+        for field, value in (("fixture_access", None), ("fixture_access", 0), ("other_hosts_denied", False)):
+            with patch.dict(active, {field: value}), self.assertRaises(SystemExit):
+                self.invoke()
+        self.assertFalse(self.invoke()["wall"])
+
+    def test_install_fails_when_enabled_wall_is_not_usable(self):
+        self.invoke()
+        self.use("wall")
+        def lose_access(*args, **kwargs):
+            self.state["deployments"][-1]["fixture_access"] = False
+        with self.assertRaises(SystemExit):
+            self.invoke(smoke=lose_access)
+
+    def test_activation_and_recovery_require_session_cleanup(self):
+        self.invoke()
+        self.use("wall")
+        db = self.state["database"]
+        with patch.dict(db, {"wall_sessions_clear": False}), self.assertRaisesRegex(SystemExit, "sessions"):
+            self.invoke()
+        self.runner.upload.assert_not_called()
+        self.invoke()
+        self.use("rollback")
+        db["wall_sessions_clear"] = False
+        with self.assertRaisesRegex(SystemExit, "sessions"):
+            self.invoke()
+        self.assertEqual(self.runner.upload.call_count, 2)
+
+    def test_reject_independent_rollback_source_change(self):
+        self.invoke()
+        self.use("wall")
+        self.invoke()
+        self.use("rollback")
+        with patch.dict(self.scope, {"sha": "a"*40}), self.assertRaisesRegex(SystemExit, "release SHA"):
+            self.invoke()
         self.assertEqual(self.runner.upload.call_count, 1)
