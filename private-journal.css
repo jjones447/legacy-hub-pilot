@@ -1,0 +1,27 @@
+#privateJournal { border-top: 4px solid #573451; padding: clamp(1rem,4vw,2rem); }
+#privateJournal[hidden], #privateJournal [hidden] { display:none !important; }
+#privateJournal .journal-header, #privateJournal .journal-actions {
+  display:flex; flex-wrap:wrap; align-items:center; gap:.75rem;
+}
+#privateJournal .journal-header { justify-content:space-between; }
+#privateJournal h2, #privateJournal .journal-kicker { margin:0; }
+#privateJournal .journal-kicker { font-size:.8rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase; }
+#privateJournal .journal-badge { color:#31584e; background:#e4f2ec; border-radius:2rem; padding:.35rem .8rem; font-weight:600; }
+#privateJournal textarea {
+  display:block; box-sizing:border-box; width:100%; min-height:12rem; padding:1rem;
+  font:inherit; font-size:max(1rem,16px); line-height:1.65; resize:vertical;
+  color:#282230; background:#fffcf6; border:1px solid #786d78; border-radius:.65rem;
+}
+#privateJournal :focus-visible { outline:3px solid #2b7466; outline-offset:3px; }
+#privateJournal button { min-height:44px; white-space:normal; max-width:100%; }
+#privateJournal button:disabled { opacity:.65; cursor:default; }
+#journalEntries { list-style:none; padding:0; }
+#journalEntries button {
+  font:inherit; cursor:pointer; display:flex; width:100%; gap:.7rem; justify-content:space-between;
+  border:0; border-bottom:1px solid #dbcfd7; text-align:left; padding:.8rem .3rem; color:#553453; background:transparent;
+}
+#journalEntries button::after { content:'›'; }
+#journalEntries button:hover { background:#f8f2f6; }
+#journalStatus:not(:empty), #journalConfirm { padding:1rem; background:#f6f1f5; border-radius:.5rem; color:#402238; }
+#privateJournal #journalDelete { color:#832a34; }
+@media (max-width: 32rem) { #privateJournal .journal-actions button { width:100%; } }

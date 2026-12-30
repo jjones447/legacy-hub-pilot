@@ -1,3 +1,4 @@
+import {isJournalPath, enrollJournal, closeJournal, journalProof, journalRoute} from '../../_lib/journal-portal.mjs';
 import {getHmacSha256, sha256} from '../../_lib/portal-session-signing.mjs';
 import {registerWallLogin, revokeWallLogin, wallPreviewEnabled, wallScope} from '../../_lib/community-wall-session.mjs';
 import {isRespitePath, respiteRequest} from '../../_lib/respite-http.mjs';
@@ -316,6 +317,15 @@ async function redeemToken(token, env, secret, request) {
   return issuePortalSession(request, env, caregiverId, Date.now() + 7200 * 1000);
 }
 
+async function revokePrivateSessions(request,env,data) {
+  // Attempt both even if one store fails. Never acknowledge a partial sign-out.
+  const outcomes = await Promise.allSettled([
+    revokeWallLogin(request, env),
+    closeJournal(request,env,() => verifiedPortalSession(request,env,data)),
+  ]);
+  if (outcomes.some(result => result.status === 'rejected')) throw Error('Session cleanup unavailable');
+}
+
 async function issuePortalSession(request, env, caregiverId, expiresAtMs, qaActor = null) {
   const qa = !!qaActor;
   const maxAge = qa ? Math.floor((expiresAtMs - Date.now()) / 1000) : 7200;
@@ -324,6 +334,8 @@ async function issuePortalSession(request, env, caregiverId, expiresAtMs, qaActo
   const payload = `${prefix}${caregiverId}:${expiresAtMs}`;
   const signature = await getHmacSha256(portalSessionMessage(payload, qaActor), env.PORTAL_TOKEN_SECRET);
   const cookie = encodeURIComponent(`${payload}:${signature}`);
+  if (portalSessionValue(request.headers.get('Cookie'))) await revokePrivateSessions(request,env);
+  if (!qa) await enrollJournal(request,env,`${payload}:${signature}`,{caregiverId,expiresAtMs});
   if (!qa) await registerWallLogin(request, env, caregiverId, expiresAtMs, `${payload}:${signature}`);
   const sameSite = qa ? 'Strict' : 'Lax';
   const response = new Response(null, { status: 302, headers: { 'Cache-Control': 'no-store', Location: '/portal.html' } });
@@ -392,11 +404,17 @@ async function changeSavedResource({ request, env, data }, operation) {
   }
 }
 
+function dispatchJournal({request,env,data}) {
+  return journalRoute(request,env,() => verifiedPortalSession(request,env,data));
+}
+
 export function onRequestPut(context) {
+  if (isJournalPath(new URL(context.request.url))) return dispatchJournal(context);
   return changeSavedResource(context, saveResource);
 }
 
 export function onRequestDelete(context) {
+  if (isJournalPath(new URL(context.request.url))) return dispatchJournal(context);
   return changeSavedResource(context, removeSavedResource);
 }
 
@@ -408,6 +426,7 @@ export async function onRequestHead(context) {
 export async function onRequestGet({ request, env, data }) {
   try {
     const url = new URL(request.url);
+    if (isJournalPath(url)) return dispatchJournal({request,env,data});
     const pathSegments = url.pathname.split('/').filter(Boolean);
     const action = pathSegments[pathSegments.length - 1];
 
@@ -535,6 +554,7 @@ export async function onRequestGet({ request, env, data }) {
       const qaSamples = matchesProductionSampleCaregiver(env, profile.id, profile.email);
       // Pin the first Wall read to the very same portal login as this dashboard.
       // Eligibility, session revocation and membership are checked on every Wall call.
+      const journalSession = await journalProof(request,env,caregiverId);
       const wallProof = wallPreviewEnabled(request, env) && !isRespiteQaRequest(url, env)
         && env.ALLOW_DEV_CONSOLE !== '1' && profile.sanctuary_member === 1
         ? await supportSessionProof(request, 'owner', caregiverId, wallScope) : null;
@@ -544,6 +564,7 @@ export async function onRequestGet({ request, env, data }) {
         profile,
         grants,
         events,
+        ...(journalSession ? {journal_session: journalSession} : {}),
         ...(wallProof ? {wall_session: wallProof} : {}),
         ...(qaSamples ? { qa_samples: true } : {})
       });
@@ -591,6 +612,7 @@ export async function onRequestGet({ request, env, data }) {
 export async function onRequestPost({ request, env, data }) {
   try {
     const url = new URL(request.url);
+    if (isJournalPath(url)) return dispatchJournal({request,env,data});
     if (url.pathname === CUSTOMER_TEST_QA_SESSION_PATH) {
       return await issueCustomerTestQaSession(request, env, data);
     }
@@ -601,9 +623,9 @@ export async function onRequestPost({ request, env, data }) {
       const refused = await respiteQaBoundary(request, env, data, url);
       if (refused) return refused;
     } else if (previewPortalDisabled(env, request)) {
-      // Clear locally except for a potential Customer-Test Wall session.
+      // Clear locally except for a potential Customer-Test Wall or Journal session.
       if (action === 'logout') {
-        await revokeWallLogin(request, env);
+        await revokePrivateSessions(request,env,data);
         return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
       }
       return previewUnavailable();
@@ -844,7 +866,7 @@ export async function onRequestPost({ request, env, data }) {
     }
 
     if (action === 'logout') {
-      await revokeWallLogin(request, env);
+      await revokePrivateSessions(request,env,data);
       const caregiverId = await parseSessionCookie(request, env, data);
       
       // Audit log portal.logout

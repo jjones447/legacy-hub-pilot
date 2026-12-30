@@ -5,7 +5,10 @@ import {fixture, origin, post} from './helpers/community-wall-fixture.mjs';
 import {prepareConfirmation} from './helpers/confirmed-portal.mjs';
 import {onRequest as inbox} from '../functions/api/staff/test-inbox.js';
 import {onRequestGet as staffGet} from '../functions/api/staff/[[path]].js';
-import {onRequestPost as portalPost} from '../functions/api/portal/[[path]].js';
+import {readFileSync} from 'node:fs';
+import {fixtureKey, reviewVault} from './helpers/private-journal-envelope.mjs';
+import {attachJournalAdapter} from '../functions/_lib/journal-portal.mjs';
+import {onRequestGet as portalGet, onRequestPost as portalPost} from '../functions/api/portal/[[path]].js';
 import {setVerifiedAccessStaffActor} from '../functions/_lib/agent-confirmation.mjs';
 
 const admin = 'other@example.invalid';
@@ -190,4 +193,37 @@ test('rehearsal cleanup cannot consume a normal link and Continue refuses an occ
   f.raw.exec("UPDATE portal_token SET expires_at='2000-01-01 00:00:00' WHERE used=0");
   assert.equal((await f.redeem(b)).status,400);
   assert.equal(f.raw.prepare('SELECT count(*) n FROM community_wall_session').get().n,1);
+});
+
+test('the second Wall login has its own Journal and logout revokes both views', async t => {
+  const f = pair(t);
+  f.raw.exec(readFileSync(new URL('../schema/candidates/private_journal.sql', import.meta.url), 'utf8'));
+  f.env.PORTAL_PRIVATE_JOURNAL_ENABLED = '1';
+  t.after(attachJournalAdapter(f.env.LEGACY_DB, reviewVault(1, new Map([[1, await fixtureKey()]]))));
+  async function login(action, id) {
+    const response = await f.redeem(await f.link(action));
+    assert.equal(response.status, 302);
+    const cookie = response.headers.get('Set-Cookie').split(';')[0];
+    const headers = {Origin:origin, Cookie:cookie, 'Content-Type':'application/json'};
+    const get = path => portalGet({env:f.env, request:new Request(origin+'/api/portal/'+path, {headers})});
+    const send = (path, text) => portalPost({env:f.env, request:new Request(origin+'/api/portal/'+path,
+      {method:'POST', headers, body:JSON.stringify(text)})});
+    const me = await (await get('me')).json();
+    assert.ok(me.journal_session);
+    headers['X-Journal-Session'] = me.journal_session;
+    return {get, send, wall:await f.session(id, {cookie})};
+  }
+  const a = await login(first, 'cg_a');
+  const b = await login(second, 'cg_b');
+  const result = await b.send('journal', 'Fictional private entry');
+  assert.equal(result.status, 201);
+  const path = 'journal/' + (await result.json()).id;
+  assert.equal((await b.get(path)).status, 200);
+  assert.equal((await a.get(path)).status, 404);
+  assert.equal((await b.wall.call()).status, 200);
+  assert.equal((await b.send('logout')).status, 200);
+  assert.equal((await b.get(path)).status, 401);
+  assert.equal((await b.wall.call()).status, 403);
+  assert.equal((await a.wall.call()).status, 200);
+  assert.deepEqual((await (await a.get('journal')).json()).entries, []);
 });
