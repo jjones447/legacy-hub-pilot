@@ -210,6 +210,13 @@ plan first. Stop on any mismatch, production binding or real records. Reconcile
 the active `staff_member` roster and enabled `community_wall_moderator` rows
 separately. These commands cannot grant access or create accounts.
 
+Before seeding, sign in as an active test admin. Choose **Open Test Caregiver Portal**
+and follow the one-use link to the intended fictional reader's **Community wall**.
+Stop if any step fails or the identity differs. Use the same configured inbox values
+for both statements. Practice addresses must be printable ASCII without spaces,
+at most 254 characters. Reader IDs must use 1–128 letters (A–Z, a–z), digits,
+underscores or hyphens. The 1/3/3 counts verify data only, not portal access.
+
 From the reviewed Pilot root, generate the two parameterized statements with Node 24.
 
 ```sh

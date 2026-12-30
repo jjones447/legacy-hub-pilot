@@ -66,3 +66,27 @@ test('invalid or ambiguous test identity, missing permission, quota and partial 
   assert.equal(check().reserved_posts,1);
   assert.equal(check().visible_practice_posts,0);
 });
+
+test('matching stored values cannot bypass the controlled inbox format checks', t => {
+  const {raw, run} = trial(t);
+  const email = 'reader@example.invalid';
+  const set = raw.prepare("UPDATE caregiver SET id=?, email=? WHERE id='cg_a'");
+  for (const [id, address] of [
+    ['bad:id', email], ['x'.repeat(129), email], ['cg_a','a@b'], ['cg_a','a@@b.c'],
+    ['cg_a','a@.bc'], ['cg_a','a@bc.'], ['cg_a',' a@b.c'], ['cg_a','a@b.c '],
+    ['cg_a','a,@b.c'], ['cg_a','a;@b.c'], ['cg_a','a@b.>'], ['cg_a','a<@b.c'],
+    ['cg_a','a\tb@b.c'], ['cg_a','a\u00a0b@b.c'], ['cg_a','x'.repeat(251)+'@b.c'],
+  ]) {
+    raw.exec('BEGIN');
+    set.run(id,address);
+    const inputs = {'?1':id,'?2':address};
+    assert.equal(run('check',inputs)[0].eligible_pairs,0);
+    assert.equal(run('seed',inputs).length,0);
+    raw.exec('ROLLBACK');
+  }
+  const id = 'a_B-'.repeat(32), address = 'X'.repeat(250)+'@b.c';
+  set.run(id,address);
+  const inputs = {'?1':id,'?2':address.toLowerCase()};
+  assert.equal(run('check',inputs)[0].eligible_pairs,1);
+  assert.equal(run('seed',inputs).length,3);
+});

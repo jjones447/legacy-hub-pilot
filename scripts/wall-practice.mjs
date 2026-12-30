@@ -19,7 +19,14 @@ const fixtures = `WITH practice(id, request_id, body) AS (VALUES
     trim(writer.first_name) || ' ' || upper(substr(trim(writer.last_name),1,1)) || '.' AS label
   FROM eligible reader CROSS JOIN eligible writer
   WHERE reader.id=?1 AND writer.id=?3 AND reader.id<>writer.id
-    AND reader.address=lower(trim(?2)) AND reader.address LIKE '_%@_%'
+    -- Narrow the controlled inbox format to printable ASCII practice addresses.
+    AND typeof(?1)='text' AND length(?1) BETWEEN 1 AND 128
+    AND instr(?1,char(0))=0 AND ?1 NOT GLOB '*[^A-Za-z0-9_-]*'
+    AND typeof(?2)='text' AND length(?2) BETWEEN 5 AND 254
+    AND instr(?2,char(0))=0 AND ?2 NOT GLOB '*[^!-~]*' AND ?2 NOT GLOB '*[,;<>]*'
+    AND instr(?2,'@')>1 AND instr(substr(?2,instr(?2,'@')+1),'@')=0
+    AND substr(?2,instr(?2,'@')+1) GLOB '?*.?*'
+    AND reader.address=lower(?2)
     AND (SELECT count(*) FROM caregiver WHERE lower(trim(email))=reader.address AND status<>'archived')=1
     AND length(trim(writer.first_name)) BETWEEN 1 AND 60
     AND trim(writer.first_name) NOT GLOB '*[^a-zA-Z]*'
