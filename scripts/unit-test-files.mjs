@@ -4,6 +4,7 @@
 export const UNIT_TEST_FILES = Object.freeze([
   'community-wall.test.mjs',
   'wall-practice.test.mjs',
+  'wall-rehearsal.test.mjs',
   'community-wall-alerts.test.mjs',
   'community-wall-moderation.test.mjs',
   'community-wall-ui.test.mjs',

@@ -1,5 +1,6 @@
 import {isRespitePath, respiteRequest} from '../../_lib/respite-http.mjs';
 import {supportSessionProof} from '../../_lib/support-session-proof.mjs';
+import { wallRehearsalAvailable } from '../../_lib/portal-test-inbox.mjs';
 import { confirmationActor } from '../../_lib/agent-confirmation.mjs';
 import { staffSupportRequest } from '../../_lib/portal-support-staff-http.mjs';
 // GET/POST /api/staff/[[path]] — staff endpoints for queue and caregiver management (slice 08).
@@ -456,7 +457,10 @@ export async function onRequestGet({ request, env, data }) {
         && ['staff','admin'].includes(member.role) && confirmationActor(data) === member.email;
       const supportProof = url.search === '?support=1' && supportEnabled
         ? await supportSessionProof(request, 'staff', member.email) : null;
+      const rehearsal = !url.search && member?.role === 'admin' && member.status === 'active'
+        && confirmationActor(data) === member.email && await wallRehearsalAvailable(request, env, data);
       const response = json({ ok: true, me: member || { email: actor, display_name: null, role: 'staff', status: 'active' },
+        ...(rehearsal ? {wall_rehearsal:true} : {}),
         ...(url.search === '?support=1' ? { capabilities: { support_requests: Boolean(supportProof) } } : {}),
         ...(supportProof ? {support_session: supportProof} : {}) });
       response.headers.set('Cache-Control', 'no-store');

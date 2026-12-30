@@ -2372,6 +2372,7 @@ document.addEventListener('DOMContentLoaded', function () {
   loadStaffConsole();
   void loadJourneyQueue();
   document.getElementById('openTestCaregiverPortal')?.addEventListener('click', openTestCaregiverPortal);
+  document.getElementById('openWallRehearsal')?.addEventListener('click', openTestCaregiverPortal);
   const chatInput = document.getElementById('chatInput');
   if (chatInput) {
     chatInput.addEventListener('keydown', function (e) {
@@ -4009,6 +4010,8 @@ async function handleUndoChange(auditId, button) {
 
 /* ---------- Staff team (schema 0011) ---------- */
 let staffMe = null;
+let wallRehearsal = false;
+let openingTestPortal = false;
 let editingStaffEmail = null;
 let staffTeam = [];
 let staffTeamError = null;
@@ -4027,6 +4030,7 @@ async function loadStaffTeam() {
     if (typeof rememberStaffPanelsFor === 'function') void rememberStaffPanelsFor(meData.me);
     if (!teamRes.ok || !teamData.ok) throw new Error(teamData.error || 'Failed to load staff');
     staffMe = meData.me;
+    wallRehearsal = meData.wall_rehearsal === true;
     if (typeof staffProfileViews !== 'undefined' && staffProfileViews) staffProfileViews.setIdentity(profileIdentityToken, staffMe);
     updatePeopleAddActions();
     staffTeam = teamData.team || [];
@@ -4037,6 +4041,7 @@ async function loadStaffTeam() {
     staffTeamError = e.message;
     if (!identityKnown && typeof forgetStaffPanelIdentity === 'function') forgetStaffPanelIdentity();
     staffMe = null;
+    wallRehearsal = false;
     updatePeopleAddActions();
     staffTeam = [];
     if (list) list.innerHTML = `<p class="muted small text-center my-20">Error loading staff: ${escapeHtml(e.message)}</p>`;
@@ -4132,19 +4137,23 @@ function updatePeopleAddActions() {
   document.getElementById('addStaffFromPeopleBtn')?.classList?.toggle('d-none', !admin);
   const testPortal = document.getElementById('testCaregiverPortal');
   if (testPortal) testPortal.hidden = !canOpenTestCaregiverPortal();
+  const second = document.getElementById('wallRehearsalEntry');
+  if (second) second.hidden = !canOpenTestCaregiverPortal() || !wallRehearsal;
 }
 
 async function openTestCaregiverPortal(event) {
   const button = event.currentTarget;
   const status = document.getElementById('testCaregiverPortalStatus');
-  if (!canOpenTestCaregiverPortal() || button.disabled) return;
+  const rehearsal = button.id === 'openWallRehearsal';
+  if (!canOpenTestCaregiverPortal() || (rehearsal && !wallRehearsal) || openingTestPortal || button.disabled) return;
+  openingTestPortal = true;
   button.disabled = true;
   status.textContent = 'Opening the test caregiver sign-in…';
   try {
     const response = await fetch('/api/staff/test-inbox', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'request' }),
+      body: JSON.stringify({ action: rehearsal ? 'request_rehearsal' : 'request' }),
     });
     if (!response.ok) throw new Error('Test caregiver sign-in unavailable');
     const capture = await response.json();
@@ -4157,7 +4166,10 @@ async function openTestCaregiverPortal(event) {
     }
     globalThis.location.assign(link.href);
   } catch {
-    status.textContent = 'Could not open the test caregiver sign-in. Check with your test coordinator.';
+    openingTestPortal = false;
+    status.textContent = rehearsal
+      ? 'Could not open the second member. Use a separate browser profile signed in to Staff, then check with your test coordinator.'
+      : 'Could not open the test caregiver sign-in. Check with your test coordinator.';
     button.disabled = false;
   }
 }
