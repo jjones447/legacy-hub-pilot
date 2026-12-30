@@ -201,3 +201,56 @@ Before any migration, settle retention and erasure with Security, verify each
 existing history for gaps and valid transitions, and rehearse ordered recovery
 on an isolated copy. A restore that clears tables must not clear or bypass
 this history. No migration or retention period is approved by this candidate.
+
+## Customer-Test practice posts
+
+Only the authorized operator should use this during the agreed installation window.
+Verify the Customer-Test Pages revision, isolated synthetic D1 binding and rollback
+plan first. Stop on any mismatch, production binding or real records. Reconcile
+the active `staff_member` roster and enabled `community_wall_moderator` rows
+separately. These commands cannot grant access or create accounts.
+
+Before seeding, sign in as an active test admin. Choose **Open Test Caregiver Portal**
+and follow the one-use link to the intended fictional reader's **Community wall**.
+Stop if any step fails or the identity differs. Use the same configured inbox values
+for both statements. Practice addresses must be printable ASCII without spaces,
+at most 254 characters. Reader IDs must use 1–128 letters (A–Z, a–z), digits,
+underscores or hyphens. The 1/3/3 counts verify data only, not portal access.
+
+From the reviewed Pilot root, generate the two parameterized statements with Node 24.
+
+```sh
+node scripts/wall-practice.mjs check
+node scripts/wall-practice.mjs seed
+```
+
+The commands print SQL only. In the existing approved Customer-Test D1 query
+client, execute each statement with the same three privately bound parameters.
+Keep all values out of command lines, logs and tickets.
+
+1. `?1` is the caregiver ID configured for **Open Test Caregiver Portal**.
+2. `?2` is the corresponding configured test inbox email.
+3. `?3` is a separate, preapproved fictional practice member's ID. Use a simple
+   alphabetic first name and surname for the fictional author.
+
+Both members must be active Sanctuary members from
+`customer_test_synthetic_fixture`, tagged `qa_test` and `exclude_reporting`.
+The configured mailbox must match exactly one non-archived record after
+normalization. Report only aggregate counts.
+
+1. **Check first.** Expect one eligible pair, zero reserved posts and zero visible
+   practice posts. If already at 1/3/3, stop successfully without writing.
+   Stop for any other result and reconcile with the Lead.
+2. **Seed once.** The statement inserts three fixed fictional posts atomically
+   only if the pair still qualifies, no reserved IDs or request keys exist and
+   the author has room under the hourly limit. Never retry to bypass a limit.
+3. **Check again.** Require 1/3/3. A later hide, report or deletion may reduce
+   visibility. Replaying the seed cannot overwrite those decisions. Do not
+   delete or replace records to force a pass.
+4. Verify the actual button path on desktop and phone. Confirm the posts
+   display **Hide for me** and **Report and hide** rather than owner controls.
+   Reserve these three for the solo visit. Use separate fixtures for destructive
+   rehearsal and follow the existing approved reset and retention procedure.
+
+Post, report and review timestamps use Central Time (America/Chicago), including
+daylight saving. No email, Worker or browser session is started by this helper.
