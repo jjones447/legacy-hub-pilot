@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import select
 import shutil
 import sqlite3
@@ -32,7 +33,8 @@ STAGING_WORKFLOW = ".github/workflows/legacy-staging.yml"
 PROMOTION_WORKFLOW = ".github/workflows/legacy-promote.yml"
 TARGETS = {"staging": ("staging", "preview"), "test": ("customer-test", "preview"),
            "production": ("main", "production")}
-STANDING_TEST_PROJECT = "legacy-hub-customer-test"
+STANDING_TEST_PROJECT = "legacy-hub"
+STANDING_TEST_ORIGIN = "https://customer-test.legacy-hub-5qo.pages.dev"
 PRODUCTION_ORIGIN = "https://caregiversanctuary.org"
 WRANGLER = Path(__file__).resolve().parents[1] / "node_modules/wrangler/bin/wrangler.js"
 
@@ -504,7 +506,7 @@ def smoke(origin, staging_alias=None, *, access=None):
     if access is not None:
         require(staging_alias is None and setting("LEGACY_CF_PAGES_PROJECT") == STANDING_TEST_PROJECT
                 and origin == setting("LEGACY_DEPLOY_ORIGIN")
-                and re.fullmatch(r"https://customer-test\.[a-z0-9-]+\.pages\.dev", origin),
+                and origin == STANDING_TEST_ORIGIN,
                 "Access restricted to the verified standing TEST origin")
         headers.update({"CF-Access-Client-Id": access[0], "CF-Access-Client-Secret": access[1]})
     for route in ("/", "/portal", "/profile", "/api/events"):
@@ -652,8 +654,9 @@ def main(*, custodian=None):
         elif args.command == "seal":
             seal(args.root, args.sha)
         elif args.command == "standing-test":
-            from standing_test import run
-            run(sys.modules[__name__], args, custodian)
+            # Resolve the reviewed sibling even with Python safe-path mode enabled.
+            module = runpy.run_path(str(Path(__file__).resolve().with_name("standing_test.py")))
+            module["run"](sys.modules[__name__], args, custodian)
         else:
             deploy(args)
     except Refusal as error:

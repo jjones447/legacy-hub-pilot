@@ -12,15 +12,18 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import governed_deploy as gate
 import standing_test as trial
+from standing_in_place import InPlaceChecks
 
-TEST_ORIGIN = "https://customer-test.synthetic-qa.pages.dev"
+TEST_ORIGIN = "https://customer-test.legacy-hub-5qo.pages.dev"
 STAGING_ORIGIN = "https://staging.caregiversanctuary.org"
 STAGING_ALIAS = "https://staging.legacy-hub-5qo.pages.dev"
 PROJECT = "11111111-1111-4111-8111-111111111111"
-DB = "22222222-2222-4222-8222-222222222222"
+DB = trial.PREVIEW_DB
+START = "22222222-2222-4222-8222-222222222222"
 OLD = "33333333-3333-4333-8333-333333333333"
 NEW = "44444444-4444-4444-8444-444444444444"
 RESTORED = "55555555-5555-4555-8555-555555555555"
@@ -29,27 +32,41 @@ RESTORED = "55555555-5555-4555-8555-555555555555"
 def config(on):
     flags = {"ENVIRONMENT": {"value": "preview"}}
     if on:
-        flags.update({k: {"value": "1"} for k in (trial.WALL, trial.PRACTICE)})
+        flags.update({k: {"value": "1"} for k in (trial.WALL, trial.PRACTICE, "PORTAL_TEST_INBOX_ENABLED",
+                                                  "PORTAL_PREVIEW_MAIL_ENABLED")})
     return {"env_vars": flags, "d1_databases": {"LEGACY_DB": {"id": DB}}, "compatibility_date": "2026-07-01"}
 
 
+def deployment(uid, sha, wall):
+    return dict(config(wall), id=uid, project_id=PROJECT, aliases=[TEST_ORIGIN],
+                fixture_access=wall, other_hosts_denied=True, environment="preview",
+                latest_stage={"status": "success"},
+                deployment_trigger={"metadata": {"branch": trial.BRANCH, "commit_hash": sha}})
+
+
 def inventory():
+    backup = {"database": DB, "verified": True, "export_sha256": "d"*64, "rows_digest": "e"*64,
+              "original_count": 21, "verified_at": (datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat()}
     return {"project": {"id": PROJECT, "name": gate.STANDING_TEST_PROJECT,
-                        "subdomain": "synthetic-qa.pages.dev", "domains": [], "source": None,
+                        "subdomain": "legacy-hub-5qo.pages.dev", "domains": ["caregiversanctuary.org"], "source": None,
                         "production_branch": "main", "deployment_configs": {
-                            "production": {"env_vars": {}, "d1_databases": {}}, "preview": config(False)}},
-            "database": {"uuid": DB, "name": "legacy-hub-customer-test-db", "synthetic_only": True,
-                         "consumers": [{"project_id": PROJECT, "environment": "preview", "branch": trial.BRANCH}]},
-            "complete": True, "access_enforced": True, "account": "a"*32, "deployments": []}
+                            "production": {"d1_databases": {"LEGACY_DB": {"id": trial.PRODUCTION_DB}}},
+                            "preview": config(False)}},
+            "production_digest": "f"*64,
+            "database": {"uuid": DB, "name": "legacy-hub-db-staging", "backup": backup,
+                         "preserved_count": 21, "preserved_digest": "e"*64, "original_wall_eligible": 0,
+                         "total": 21, "eligible_fixtures": 0, "migration": None, "other_fixture_access": False},
+            "complete": True, "access_enforced": True, "account": "a"*32,
+            "deployments": [deployment(START, "3"*40, False)]}
 
 
-class StandingTest(unittest.TestCase):
+class StandingTest(InPlaceChecks, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.state = inventory()
-        self.previous = None
+        self.previous = START
         self.runner = Mock()
         self.runner.inspect.side_effect = lambda: deepcopy(self.state)
         self.runner.authorize.side_effect = lambda: dict(self.scope)
@@ -78,27 +95,34 @@ class StandingTest(unittest.TestCase):
                 {"sha": sha, "assets": gate.artifact_hashes(assets)}))
         self.state["project"]["deployment_configs"]["preview"] = config(operation == "wall")
         self.base = self.root / "baseline.json"
-        self.scope = {"operation": operation, "target": trial.TARGET, "project": gate.STANDING_TEST_PROJECT,
+        db = self.state["database"]
+        proof = gate.object_hash(gate.stable_json(db["backup"]))
+        if operation == "wall":
+            db.update(total=23, eligible_fixtures=2, distinct_approved_pair=True,
+                      migration={"database": DB, "additive_only": True, "backup_digest": proof,
+                                 "schema_sha256": gate.object_hash(trial.SCHEMA.read_bytes()),
+                                 "applied_at": now.isoformat()})
+        self.scope = {"operation": operation, "backup_digest": proof, "production_digest": "f"*64, "target": trial.TARGET, "project": gate.STANDING_TEST_PROJECT,
                       "account": "a"*32, "project_id": PROJECT, "database": DB, "environment": "preview",
                       "origin": TEST_ORIGIN, "sha": sha, "branch": trial.BRANCH, "previous": self.previous,
                       "valid_from": (now - timedelta(minutes=1)).isoformat(),
                       "valid_until": (now + timedelta(minutes=30)).isoformat(),
                       "artifact": gate.verified_artifact(self.bundle, sha),
-                      "baseline_digest": gate.object_hash(self.base.read_bytes()) if self.previous else None}
+                      "baseline_digest": gate.object_hash(self.base.read_bytes()) if operation != "baseline" else None}
 
     def fake_upload(self, argv, cwd):
-        self.assertEqual(argv, ["pages", "deploy", "assets", "--project-name", "legacy-hub-customer-test",
+        self.assertEqual(argv, ["pages", "deploy", "assets", "--project-name", "legacy-hub",
                                 "--branch", "customer-test", "--commit-hash", self.scope["sha"],
                                 "--commit-dirty=false", "--no-bundle"])
         self.assertEqual(gate.verified_artifact(Path(cwd), self.scope["sha"]), self.scope["artifact"])
         self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "pending")
         records = self.state["deployments"]
-        self.previous = [OLD, NEW, RESTORED][len(records)]
+        self.previous = {"baseline": OLD, "wall": NEW, "rollback": RESTORED}[self.op]
         for row in records:
-            row["aliases"] = []
-        records.append(dict(config(self.op == "wall"), id=self.previous, project_id=PROJECT,
-                            aliases=[TEST_ORIGIN], environment="preview", latest_stage={"status": "success"},
-                            deployment_trigger={"metadata": {"branch": trial.BRANCH, "commit_hash": self.scope["sha"]}}))
+            if TEST_ORIGIN in row["aliases"]:
+                row["aliases"] = []
+                row["fixture_access"] = False
+        records.append(deployment(self.previous, self.scope["sha"], self.op == "wall"))
         return self.previous
 
     def invoke(self, *extra, smoke=None, runner=True):
@@ -118,14 +142,14 @@ class StandingTest(unittest.TestCase):
         return json.loads(self.receipt.read_bytes())
 
     def test_first_copy_wall_then_reinstall_exact_rollback(self):
-        for op, uid, prior in [("baseline", OLD, None), ("wall", NEW, OLD), ("rollback", RESTORED, NEW)]:
+        for op, uid, prior in [("baseline", OLD, START), ("wall", NEW, OLD), ("rollback", RESTORED, NEW)]:
             self.use(op)
             receipt = self.invoke()
             self.assertEqual(receipt["status"], "verified")
             self.assertEqual(receipt["wall"], op == "wall")
             self.assertEqual(receipt["deployment"], uid)
             self.assertEqual(receipt["previous"], prior)
-            self.assertEqual(receipt["rollback"], OLD if prior else None)
+            self.assertEqual(receipt["rollback"], OLD if op != "baseline" else None)
             self.assertNotIn("run_id", receipt)
             self.assertNotIn("sample", str(receipt))
             for target in ("test", "production"):
@@ -153,8 +177,8 @@ class StandingTest(unittest.TestCase):
 
     def test_reject_bad_scope_history_or_binding_before_upload(self):
         for key, value in (("operation", "production"), ("target", "production"), ("environment", "production"),
-                           ("branch", "main"), ("project", "legacy-hub"), ("origin", gate.PRODUCTION_ORIGIN),
-                           ("origin", "https://customer-test.legacy-hub-5qo.pages.dev"), ("account", "b"*32),
+                           ("branch", "main"), ("project", "legacy-hub-customer-test"), ("origin", gate.PRODUCTION_ORIGIN),
+                           ("origin", "https://dev.legacy-hub-5qo.pages.dev"), ("account", "b"*32),
                            ("origin", TEST_ORIGIN + "/"), ("project_id", OLD), ("previous", OLD),
                            ("database", NEW), ("artifact", "0"*64), ("sha", "0"*40),
                            ("valid_until", "2000-01-01T00:00:00Z")):
@@ -163,15 +187,15 @@ class StandingTest(unittest.TestCase):
         p = self.state["project"]
         cfg = p["deployment_configs"]
         for obj, key, value in [(self.state, "complete", False), (self.state, "access_enforced", False),
-                               (self.state, "deployments", None), (p, "domains", ["caregiversanctuary.org"]),
-                               (p, "source", {}), (p, "name", "legacy-hub"), (p, "subdomain", "other.pages.dev"),
-                               (self.state["database"], "synthetic_only", None),
-                               (self.state["database"], "consumers", [{"branch": "dev"}]),
+                               (self.state, "deployments", None), (p, "production_branch", "customer-test"),
+                               (p, "source", {}), (p, "name", "other"), (p, "subdomain", "other.pages.dev"),
+                               (self.state["database"], "original_wall_eligible", 1),
+                               (self.state["database"], "other_fixture_access", None),
                                (self.state["database"], "uuid", OLD), (cfg, "preview", config(True)),
                                (cfg["production"], "d1_databases", config(False)["d1_databases"]),
                                (cfg["preview"]["d1_databases"], "OTHER", {"id": NEW}),
                                (cfg["preview"]["env_vars"], "EMAIL_API_KEY", None),
-                               (cfg["production"]["env_vars"], "EMAIL_API_KEY", {}),
+                               (self.state, "production_digest", "0"*64),
                                (cfg["preview"]["env_vars"], trial.WALL, {"value": "1"})]:
             with self.subTest(key=key), patch.dict(obj, {key: value}), self.assertRaises(SystemExit):
                 self.invoke()
@@ -228,17 +252,17 @@ class StandingTest(unittest.TestCase):
         for field, value in (("aliases", []), ("environment", "production"),
                              ("env_vars", config(True)["env_vars"]), ("id", NEW),
                              ("latest_stage", {"status": "failure"})):
-            with self.subTest(field=field), patch.dict(self.state["deployments"][0], {field: value}), self.assertRaises(SystemExit):
+            with self.subTest(field=field), patch.dict(self.state["deployments"][1], {field: value}), self.assertRaises(SystemExit):
                 self.invoke()
         self.base.write_bytes(self.base.read_bytes() + b" ")
         with self.assertRaises(SystemExit):
             self.invoke()
         self.assertEqual(self.runner.upload.call_count, 1)
 
-    def test_first_copy_cannot_replace_an_existing_preview(self):
+    def test_first_copy_rejects_an_unapproved_prior_revision(self):
         self.invoke()
         self.receipt = self.root / "again.json"
-        with self.assertRaisesRegex(SystemExit, "empty project"):
+        with self.assertRaisesRegex(SystemExit, "alias"):
             self.invoke()
         self.assertEqual(self.runner.upload.call_count, 1)
 
@@ -249,10 +273,42 @@ class StandingTest(unittest.TestCase):
         self.use("rollback")
         with patch.dict(self.scope, {"artifact": "0"*64}), self.assertRaisesRegex(SystemExit, "original sealed"):
             self.invoke()
-        self.state["deployments"][0]["deployment_trigger"]["metadata"]["commit_hash"] = "9"*40
+        self.state["deployments"][1]["deployment_trigger"]["metadata"]["commit_hash"] = "9"*40
         with self.assertRaisesRegex(SystemExit, "Rollback copy"):
             self.invoke()
         self.assertEqual(self.runner.upload.call_count, 2)
+
+    def test_baseline_receipt_changed_during_either_smoke(self):
+        self.invoke()
+        self.use("wall")
+        original = self.base.read_bytes()
+        for change_at in (1, 2):
+            calls = []
+            def mutate(*args, **kwargs):
+                calls.append(1)
+                if len(calls) == change_at:
+                    self.base.write_bytes(original + b" ")
+            with self.subTest(change_at=change_at), self.assertRaisesRegex(SystemExit, "baseline"):
+                self.invoke(smoke=mutate)
+            self.assertEqual(self.runner.upload.call_count, change_at)
+            self.base.write_bytes(original)
+            self.receipt = self.root / "second.json"
+
+    def test_installed_date_must_match(self):
+        def drift(*args, **kwargs):
+            self.state["deployments"][-1]["compatibility_date"] = "2025-01-01"
+        with self.assertRaises(SystemExit):
+            self.invoke(smoke=drift)
+
+    def test_rollback_refuses_retained_wall_with_fixture_access(self):
+        self.invoke()
+        self.use("wall")
+        self.invoke()
+        self.use("rollback")
+        def drift(*args, **kwargs):
+            self.state["deployments"][-2]["fixture_access"] = True
+        with self.assertRaises(SystemExit):
+            self.invoke(smoke=drift)
 
     def test_post_install_drift_never_verified(self):
         def drift(*args, **kwargs):

@@ -1,9 +1,15 @@
-"""Isolated Customer-Test mode for governed_deploy.py (Legacy #174, Pilot #395).
+"""In-place Customer-Test mode for governed_deploy.py (Legacy #174, Pilot #395).
 
 Only the trusted Deploy Hands launcher invokes main(custodian=...). Its authorize()
 validates the original operator decision and independent review of the sealed
 release, returning non-secret scope. inspect() reads fresh, complete, redacted
-provider state including old deployments and consumers across projects/workers.
+provider state. deployments covers all preview deployments, including old hashes.
+fixture_access is the observed ability to use Wall fixtures on each deployment,
+not an inference from alias removal. The active URL needs a separate check of
+its other hosts. Production is compared by the launcher's opaque fingerprint.
+Before baseline, the custodian verifies the export and fingerprints the existing
+caregiver rows. Between baseline and Wall it applies the reviewed additive SQL
+and two fixtures separately. This tool never writes to D1, even on rollback.
 upload(argv, cwd) runs the pinned Pages CLI under that same scoped account and
 returns the resulting deployment UUID. The custodian serializes the operation.
 No arbitrary runner import, credential, account or branch comes from CLI input.
@@ -22,6 +28,9 @@ import shutil
 import tempfile
 
 BRANCH = "customer-test"
+PREVIEW_DB = "42be536c-e354-44c7-b246-2dcac18d8ac6"
+PRODUCTION_DB = "3c06c3cb-e1a6-426c-ad85-0b8c94616ed2"
+SCHEMA = Path(__file__).resolve().parents[1] / "schema/candidates/community_wall.sql"
 TARGET = "standing-test-only"
 WALL = "PORTAL_COMMUNITY_WALL_ENABLED"
 PRACTICE = "PORTAL_WALL_REHEARSAL_ENABLED"
@@ -34,23 +43,24 @@ def validate_scope(g, s, op):
               "Expected approved standing TEST scope")
     g.matched(re.compile(r"[a-f0-9]{32}"), s["account"], "account")
     g.matched(g.UUID, s["project_id"], "project")
-    g.matched(g.UUID, s["database"], "isolated D1")
+    g.require(s["database"] == PREVIEW_DB and s["origin"] == g.STANDING_TEST_ORIGIN,
+              "Wrong Customer-Test origin or D1")
+    g.matched(g.DIGEST, s["backup_digest"], "approved export proof")
+    g.matched(g.DIGEST, s["production_digest"], "unchanged production fingerprint")
+    g.matched(g.UUID, s["previous"], "prior deployment")
     g.matched(g.SHA, s["sha"], "reviewed release SHA")
     g.matched(g.DIGEST, s["artifact"], "reviewed bundle")
-    g.matched(re.compile(r"https://customer-test\.[a-z0-9-]+\.pages\.dev"), s["origin"], "preview origin")
-    g.require(s["origin"] != "https://customer-test.legacy-hub-5qo.pages.dev",
-              "Shared preview is ineligible")
     g.require(g.utc(s["valid_from"]) <= datetime.now(timezone.utc) < g.utc(s["valid_until"]),
               "Outside approved TEST window")
     if op == "baseline":
-        g.require(s["previous"] is None and s["baseline_digest"] is None, "First install only")
+        g.require(s["baseline_digest"] is None, "Unexpected baseline proof")
     else:
-        g.matched(g.UUID, s["previous"], "prior deployment")
         g.matched(g.DIGEST, s["baseline_digest"], "approved rollback receipt")
 
 
 def identity(s):
-    return {k: s[k] for k in ("account", "project_id", "project", "database", "origin", "branch", "environment")}
+    return {k: s[k] for k in ("account", "project_id", "project", "database", "origin", "branch", "environment",
+                             "backup_digest", "production_digest")}
 
 
 def check_flags(g, config, s):
@@ -61,58 +71,95 @@ def check_flags(g, config, s):
               "TEST requires only the isolated binding and no mail key")
     flags = tuple(env.get(k, {"value": "0"})["value"] for k in (WALL, PRACTICE))
     g.require(flags in (("0", "0"), ("1", "1")), "Inconsistent rehearsal flags")
+    if flags == ("1", "1"):
+        g.require(env["PORTAL_TEST_INBOX_ENABLED"]["value"] == "1"
+                  and env["PORTAL_PREVIEW_MAIL_ENABLED"]["value"] in ("1", "true")
+                  and env.get("ALLOW_DEV_CONSOLE", {}).get("value") != "1",
+                  "Missing rehearsal settings")
     return flags == ("1", "1")
 
 
+def check_database(g, db, s, baseline):
+    """Compare only aggregate evidence. Never export data or print a row fingerprint."""
+    proof = db["backup"]
+    g.require(db["uuid"] == PREVIEW_DB and db["name"] == "legacy-hub-db-staging"
+              and proof["database"] == PREVIEW_DB and proof["verified"] is True
+              and g.object_hash(g.stable_json(proof)) == s["backup_digest"],
+              "Missing or unrelated verified preview export")
+    g.matched(g.DIGEST, proof["export_sha256"], "backup digest")
+    g.matched(g.DIGEST, proof["rows_digest"], "original row fingerprint")
+    n = proof["original_count"]
+    exported = g.utc(proof["verified_at"])
+    now = datetime.now(timezone.utc)
+    g.require(exported <= now and type(n) is int and n >= 21
+              and db["preserved_count"] == n and db["preserved_digest"] == proof["rows_digest"]
+              and db["original_wall_eligible"] == 0 and db["other_fixture_access"] is False,
+              "Prior rows changed or unexpected Wall access")
+    if baseline is None:
+        g.require(db["migration"] is None and db["total"] == n and db["eligible_fixtures"] == 0,
+                  "Expected the pre-migration state")
+    else:
+        migration = db["migration"]
+        g.require(migration["database"] == PREVIEW_DB and migration["additive_only"] is True
+                  and migration["backup_digest"] == s["backup_digest"]
+                  and migration["schema_sha256"] == g.object_hash(SCHEMA.read_bytes())
+                  and exported <= g.utc(baseline["verified_at"]) < g.utc(migration["applied_at"]) <= now
+                  and db["total"] == n + 2 and db["eligible_fixtures"] == 2
+                  and db["distinct_approved_pair"] is True,
+                  "Expected backup, verified baseline, additive Wall schema and two fictional members")
+
+
 def inspect_state(g, state, s, expected, baseline, *, after=False):
-    """Verify both defaults and immutable deployments. Never infer emptiness from a failed list."""
+    """Check the exact serving alias, production boundary and retained previews."""
     p = state["project"]
     g.require(state["complete"] is True and state["access_enforced"] is True
               and state["account"] == s["account"] and p["id"] == s["project_id"]
               and p["name"] == s["project"] and p["source"] is None
-              and p["production_branch"] == "main" and p["domains"] == []
+              and p["production_branch"] == "main"
               and s["origin"] == f"https://{BRANCH}.{p['subdomain']}",
               "Wrong project, incomplete inventory or unprotected preview")
-    db = state["database"]
-    g.require(db["uuid"] == s["database"] and db["name"] == "legacy-hub-customer-test-db"
-              and db["synthetic_only"] is True
-              and db["consumers"] == [{"project_id": p["id"], "environment": "preview", "branch": BRANCH}],
-              "Exclusive synthetic D1 required")
     configs = p["deployment_configs"]
-    prod = configs["production"]
-    g.require(prod["d1_databases"] == {} and isinstance(prod["env_vars"], dict)
-              and "EMAIL_API_KEY" not in prod["env_vars"]
+    g.require(configs["production"]["d1_databases"]["LEGACY_DB"]["id"] == PRODUCTION_DB
+              and state["production_digest"] == s["production_digest"]
               and configs["preview"]["compatibility_date"] == "2026-07-01",
-              "Standing project must be preview-only")
+              "Production or preview configuration changed")
     g.require(check_flags(g, configs["preview"], s) == (s["operation"] == "wall"),
               "Wrong Wall mode in preview defaults")
+    check_database(g, state["database"], s, baseline)
     history = state["deployments"]
     g.require(isinstance(history, list), "Deployment inventory required")
     records, aliases = {}, []
     for row in history:
-        meta = row["deployment_trigger"]["metadata"]
-        sha = g.matched(g.SHA, meta["commit_hash"], "installed SHA")
-        uid = g.confirmed_deployment(row, sha, BRANCH, "preview", s["database"])
-        g.require(row["project_id"] == p["id"] and uid not in records and isinstance(row["aliases"], list)
-                  and all(a == s["origin"] for a in row["aliases"]), "Unexpected TEST alias or history")
-        records[uid] = (sha, check_flags(g, row, s))
+        uid = g.matched(g.UUID, row["id"], "preview deployment")
+        g.require(row["project_id"] == p["id"] and row["environment"] == "preview"
+                  and uid not in records and isinstance(row["aliases"], list), "Invalid preview history")
         if s["origin"] in row["aliases"]:
             aliases.append(uid)
+        if uid != expected:
+            g.require(row["fixture_access"] is False, "Inactive preview fixture access not ruled out")
+        # Unrelated historical builds can have different configurations. Verify
+        # the active installation and the retained rollback copy in full.
+        meta = row["deployment_trigger"]["metadata"]
+        records[uid] = (meta["commit_hash"], meta["branch"])
+        if uid == expected or (baseline and uid == baseline["deployment"]):
+            sha = g.matched(g.SHA, meta["commit_hash"], "installed SHA")
+            g.confirmed_deployment(row, sha, BRANCH, "preview", PREVIEW_DB)
+            g.require(row["compatibility_date"] == configs["preview"]["compatibility_date"],
+                      "Installed compatibility date differs")
+            wall = check_flags(g, row, s)
+            if uid == expected:
+                active = (sha, wall)
+                g.require(row["other_hosts_denied"] is True and row["fixture_access"] is wall,
+                          "Unverified Wall access on active host or alternate URLs")
+            if baseline and uid == baseline["deployment"]:
+                g.require(sha == baseline["sha"] and not wall, "Rollback copy changed")
+    g.require(aliases == [expected], "TEST alias moved or ambiguous")
     if baseline:
-        g.require(records.get(baseline["deployment"]) == (baseline["sha"], False),
-                  "Rollback copy missing or no longer Wall-off")
-    if expected is None:
-        g.require(not records, "First baseline needs a verified empty project")
+        g.require(baseline["deployment"] in records, "Rollback copy missing")
+    if after:
+        g.require(active == (s["sha"], s["operation"] == "wall"), "Wrong installed revision or Wall mode")
     else:
-        g.require(aliases == [expected], "TEST alias moved or ambiguous")
-        if after:
-            g.require(records[expected] == (s["sha"], s["operation"] == "wall"),
-                      "Wrong installed revision or Wall mode")
-        elif s["operation"] == "wall":
-            g.require(not records[expected][1] and records[expected][0] == baseline["sha"],
-                      "Verify the Wall-off baseline before the Wall install")
-        else:
-            g.require(records[expected][1], "Expected the Wall revision before rollback")
+        g.require(active[1] == (s["operation"] == "rollback"), "Wrong prior Wall mode")
     return records
 
 
@@ -123,11 +170,12 @@ def baseline_copy(g, args, s):
     g.require(args.baseline is not None, "Verified rollback receipt required")
     raw = args.baseline.read_bytes()
     b = json.loads(raw)
-    g.require(g.object_hash(raw) == s["baseline_digest"] and b["standing_test_version"] == 1
+    g.require(g.object_hash(raw) == s["baseline_digest"] and b["standing_test_version"] == 2
               and b["target"] == TARGET and b["operation"] == "baseline" and b["status"] == "verified"
-              and b["wall"] is False and b["previous"] is None and "run_id" not in b
+              and b["wall"] is False and b["previous"] != b["deployment"] and "run_id" not in b
               and identity(b) == identity(s) and g.utc(b["verified_at"]) <= datetime.now(timezone.utc),
               "Unverified or unrelated baseline receipt")
+    g.matched(g.UUID, b["previous"], "pre-baseline deployment")
     g.matched(g.UUID, b["deployment"], "rollback deployment")
     g.matched(g.DIGEST, b["artifact"], "rollback artifact")
     g.matched(g.SHA, b["sha"], "rollback SHA")
@@ -170,7 +218,7 @@ def run(g, args, custodian):
         launcher_scope(g, s)
         state = custodian.inspect()
     prior = inspect_state(g, state, s, s["previous"], baseline)
-    receipt = dict(identity(s), standing_test_version=1, target=TARGET, operation=args.operation,
+    receipt = dict(identity(s), standing_test_version=2, target=TARGET, operation=args.operation,
                    artifact=s["artifact"], sha=s["sha"], previous=s["previous"],
                    rollback=baseline["deployment"] if baseline else None,
                    wall=args.operation == "wall", status="plan" if planning else "pending")
@@ -198,6 +246,7 @@ def run(g, args, custodian):
             g.require(latest == prior and custodian.authorize() == s, "Preflight or approval changed")
             validate_scope(g, s, args.operation)
             launcher_scope(g, s)
+            baseline_copy(g, args, s)
             uid = custodian.upload(["pages", "deploy", "assets", "--project-name", s["project"],
                                     "--branch", BRANCH, "--commit-hash", s["sha"],
                                     "--commit-dirty=false", "--no-bundle"], tmp)
@@ -212,6 +261,7 @@ def run(g, args, custodian):
             g.require(custodian.authorize() == s, "Approval changed during verification")
             g.require({k: v for k, v in rows.items() if k != uid} == prior, "Deployment history changed")
             validate_scope(g, s, args.operation)
+            baseline_copy(g, args, s)
 
         verify()
         g.smoke(s["origin"], access=access)
