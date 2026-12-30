@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import governed_deploy as gate
 import standing_test as trial
 from standing_window import WindowChecks
+from standing_solo import SoloChecks
 from standing_in_place import InPlaceChecks
 from standing_restore import RestoreChecks
 from standing_serving import DB, TABLES, ServingChecks, config, digest, shared
@@ -54,7 +55,7 @@ def inventory():
             "deployments": [deployment(START, trial.ROLLBACK_SHA, False)]}
 
 
-class StandingTest(WindowChecks, InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCase):
+class StandingTest(SoloChecks, WindowChecks, InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -118,12 +119,12 @@ class StandingTest(WindowChecks, InPlaceChecks, RestoreChecks, ServingChecks, un
         self.assertEqual(gate.verified_artifact(Path(cwd), self.scope["sha"]), self.scope["artifact"])
         self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "pending")
         records = self.state["deployments"]
-        self.previous = {"wall": NEW, "restore": OLD, "rollback": RESTORED}[self.op]
+        self.previous = {"solo": NEW, "wall": NEW, "restore": OLD, "rollback": RESTORED}[self.op]
         for row in records:
             if TEST_ORIGIN in row["aliases"]:
                 row["aliases"] = []
                 row["fixture_access"] = False
-        row = deployment(self.previous, self.scope["sha"], self.op in ("wall", "restore"))
+        row = deployment(self.previous, self.scope["sha"], self.op in ("wall", "restore", "solo"))
         row.update(deepcopy(self.state["project"]["deployment_configs"]["preview"]))
         records.append(row)
         return self.previous
@@ -138,11 +139,11 @@ class StandingTest(WindowChecks, InPlaceChecks, RestoreChecks, ServingChecks, un
                 gate, "test_access", return_value=("mock", "sample")) as access, patch.object(
                 gate, "smoke", side_effect=smoke) as check:
             gate.main(custodian=self.runner if runner else None)
-        if extra:
+        if "--plan" in extra:
             access.assert_not_called()
         else:
             access.assert_called_once()
-            self.assertEqual(check.call_count, 2 if self.op in ("wall", "restore") else 1)
+            self.assertEqual(check.call_count, 2 if self.op in ("wall", "restore", "solo") else 1)
             check.assert_called_with(TEST_ORIGIN, access=("mock", "sample"))
         return json.loads(self.receipt.read_bytes())
 

@@ -1,0 +1,27 @@
+{
+  "kind": "legacy-wall-offline-two-member-v1",
+  "reviewer": "pc2-area7-eng-lead-1",
+  "recorded_by": "pc2-codex-ct-41",
+  "tested_at": "2026-12-30T21:15:08Z",
+  "tested_source": "2fad8637094384311e039de5e3e3564bab3216d9",
+  "sha": "25e7d1c2ec9c02841ca38c2f81015ad34444230a",
+  "artifact": "85fc2626b6cbecf94d457118b368cba03894592d643535c7029df5981b6f29f3",
+  "artifact_evidence": "https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8233623511",
+  "conditional_acceptance": "https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8234709198",
+  "decision": "https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8234869938",
+  "suites": [
+    "tests/wall-practice.test.mjs",
+    "tests/wall-rehearsal.test.mjs",
+    "tests/community-wall.test.mjs",
+    "tests/community-wall-moderation.test.mjs"
+  ],
+  "passed": 59,
+  "failed": 0,
+  "skipped": 0,
+  "exit_code": 0,
+  "hosted_two_member": "untested",
+  "hosted_independent_logout": "untested",
+  "mail_provider_acceptance": "unknown",
+  "customer_staff_respite": "not tested",
+  "human_walkthrough": "required"
+}

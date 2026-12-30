@@ -10,14 +10,16 @@ def check_lock(g, window):
     g.require(window.held() is True, "Exclusive preview window not confirmed")
 
 
-def restore(g, window, custodian, s):
+def restore(g, window, custodian, s, restore_settings):
     # Never condition recovery on a still-valid approval, lease or upload result.
     # Read back even if the restore response was lost. Neither an acknowledgement
     # alone nor a masked value can prove that the shared settings were restored.
     try:
-        done = window.restore_preview(preview_digest=s["preview_digest"], mail_source=MAIL_ITEM)
+        done = restore_settings()
     finally:
         state = custodian.inspect()
+        if s["preview_strategy"] == "locked-solo":
+            g.require(state["mail_untouched"] is True, "Mail preservation uncertain. Keep uploads frozen")
         project = state["project"]
         preview = project["deployment_configs"]["preview"]
         g.require(state["complete"] is True and state["account"] == s["account"]
@@ -38,15 +40,28 @@ def upload_with_restore(g, custodian, s, cwd, preflight, verify):
             check_lock(g, window)
             # Resolve recovery before any mutation. Snapshot must also confirm
             # that every touched private setting is recoverable under custody.
-            g.require(callable(custodian.upload) and callable(window.patch_preview)
-                      and callable(window.restore_preview)
-                      and window.snapshot_preview(preview_digest=s["preview_digest"], mail_source=MAIL_ITEM) is True,
+            if s["preview_strategy"] == "locked-solo":
+                # Different methods deliberately have no mail argument. In the
+                # two-phase adapter mail_source=None means *remove* the key.
+                snapshot = window.snapshot_preserving_mail
+                patch = window.patch_preserving_mail
+                recover = window.restore_preserving_mail
+                shared, target = {}, {}
+            else:
+                snapshot, patch, recover = window.snapshot_preview, window.patch_preview, window.restore_preview
+                shared = {"mail_source": MAIL_ITEM}
+                target = {"mail_source": None if s["operation"] == "wall" else MAIL_ITEM}
+            g.require(callable(custodian.upload) and callable(patch) and callable(recover)
+                      and snapshot(preview_digest=s["preview_digest"], **shared) is True,
                       "Cannot recover shared preview settings")
+
+            def restore_settings():
+                return recover(preview_digest=s["preview_digest"], **shared)
+
             preflight(temporary=False)
             check_lock(g, window)
             try:
-                mail = None if s["operation"] == "wall" else MAIL_ITEM
-                g.require(window.patch_preview(deployment_digest=s["upload_digest"], mail_source=mail) is True,
+                g.require(patch(deployment_digest=s["upload_digest"], **target) is True,
                           "Temporary preview patch not acknowledged")
                 preflight(temporary=True)
                 check_lock(g, window)
@@ -56,7 +71,7 @@ def upload_with_restore(g, custodian, s, cwd, preflight, verify):
                      "--commit-dirty=false", "--no-bundle"], cwd,
                     deployment_digest=s["upload_digest"])
             finally:
-                restored = restore(g, window, custodian, s)
+                restored = restore(g, window, custodian, s, restore_settings)
             verify(uid, restored)
             check_lock(g, window)
             verified = True
