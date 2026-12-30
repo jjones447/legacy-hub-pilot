@@ -58,26 +58,47 @@ returns current redacted evidence, and `upload(argv, cwd)` runs the scoped
 Pages operation. Keep Access inputs in the operator pipe. Require complete
 inventory, including inactive URLs. Stop on missing evidence or a mismatch.
 
-1. **Baseline** — Before changing the preview, verify the D1 export, recovery
-   copy and original row fingerprints. Remove the preview mail key only under
-   the approved change. Confirm the serving deployment's actual binding and
-   mail settings separately from the preview defaults. Use `baseline` with
-   the approved sealed Wall-off bundle. It checks the existing deployment
-   `5488f8fd` at `ffe8c032` and verifies the four routes without uploading.
-2. **Wall** — After that receipt, the custodian separately reconciles and
-   applies the additive candidate schema and creates exactly two approved
-   fictional members. Keep existing records unchanged and ineligible. Check
-   the intended account behind **Open Test Caregiver Portal** and continuity
-   of earlier entries before switching any selection. Confirm the moderator,
-   clear previous Wall sessions and verify the preview has no mail key.
-   Run `wall` with the sealed `25e7d1c2` bundle and `--baseline VERIFIED_RECEIPT`.
-   Confirm **Open second test caregiver** and the [two-member checks](../community-wall-slice1.md#two-member-rehearsal-on-customer-test).
-3. **Rollback** — Turn off the preview Wall and rehearsal flags and invalidate
-   Wall sessions. Run `rollback` with the original sealed baseline bundle and
-   the same verified baseline receipt. This restores the code while preserving
-   the preview database, including the additive tables and moderation history.
-   Check the retired Wall deployment can no longer use the fixtures, and
-   recheck Profile, Respite, Journey and Staff on the familiar link.
+For an existing mail-enabled preview, require a separate approval for each
+operation with `restore_mail: true` throughout. The launcher must first verify
+that the original preview binding can be restored from authorized custody.
+Report only `mail_restore_ready: true` on each inspection. For each mail-enabled
+configuration, including the retained recovery deployment, supply only
+`EMAIL_API_KEY: {"type":"secret_text"}` in its redacted inventory and
+`mail_matches_vault: true` on that configuration after independent verification.
+Never provide a secret value to the release command. Stop on unknown evidence.
+A mail-free baseline remains mail-free and cannot authorize restoration.
+
+1. **Baseline** — Before changing preview settings, verify the D1 export, sealed
+   recovery copy and original row fingerprints. Confirm the actual serving
+   deployment and preview defaults independently. Run `baseline` with the approved
+   Wall-off bundle while sign-in still works. It verifies the existing deployment
+   `5488f8fd` at `ffe8c032` and four routes without uploading. Use only the new
+   version 4 receipts for the entire sequence.
+2. **Wall rehearsal** — After the baseline receipt, the custodian separately
+   applies the additive schema and creates exactly two approved fictional members.
+   Keep previous records unchanged and ineligible. Resolve access to earlier
+   entries before changing the account behind **Open Test Caregiver Portal**.
+   Confirm the moderator and clear prior Wall sessions. Limit the preview mail
+   interruption to the approved rehearsal window. Both Wall and rehearsal must
+   be on and the preview mail binding absent for this installation. Run `wall`
+   with the sealed `25e7d1c2` bundle and `--baseline VERIFIED_RECEIPT`. Perform the
+   [two-member checks](../community-wall-slice1.md#two-member-rehearsal-on-customer-test).
+3. **Restore sign-in** — After the checks pass, clear rehearsal sessions, disable
+   rehearsal, leave Wall on and restore the original preview mail binding.
+   Run `restore` with the identical Wall bundle, `--baseline VERIFIED_RECEIPT`
+   and `--rehearsal WALL_RECEIPT`. The approval pins the Wall receipt hash as
+   `rehearsal_digest` and the installed deployment as `previous`. Each inspection
+   must independently attest the passed two-member check for that deployment
+   in `rehearsal_passed_for`. After upload, verify the Staff button, Wall and
+   personal sign-in with the authorized tester. A release receipt alone does
+   not prove mail delivery or authorize an invitation.
+4. **Rollback from either Wall phase** — Disable both switches, return preview
+   mail to the baseline configuration and invalidate Wall sessions. Run
+   `rollback` with the original sealed baseline bundle and its verified baseline
+   receipt. A failed rehearsal does not require a passing rehearsal receipt for
+   rollback. Keep the additive tables, moderation history and all earlier
+   deployments. Verify inactive deployments cannot use the fixtures. Recheck
+   sign-in, Profile, Respite, Journey and Staff on the familiar link.
 
 Use a new receipt path per operation. Reconcile any pending or uploaded
 result with the provider before retrying. Keep backups and binding values

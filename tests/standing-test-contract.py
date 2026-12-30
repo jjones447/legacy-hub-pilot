@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import governed_deploy as gate
 import standing_test as trial
 from standing_in_place import InPlaceChecks
+from standing_restore import RestoreChecks
 
 TEST_ORIGIN = "https://customer-test.legacy-hub-5qo.pages.dev"
 STAGING_ORIGIN = "https://staging.caregiversanctuary.org"
@@ -60,7 +61,7 @@ def inventory():
             "deployments": [deployment(START, trial.ROLLBACK_SHA, False)]}
 
 
-class StandingTest(InPlaceChecks, unittest.TestCase):
+class StandingTest(InPlaceChecks, RestoreChecks, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -84,8 +85,9 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         now = datetime.now(timezone.utc)
         self.op = operation
         self.receipt = self.root / (operation + ".json")
-        self.bundle = self.root / ("wall" if operation == "wall" else "base")
-        sha = trial.WALL_SHA if operation == "wall" else trial.ROLLBACK_SHA
+        wall = operation in ("wall", "restore")
+        self.bundle = self.root / ("wall" if wall else "base")
+        sha = trial.WALL_SHA if wall else trial.ROLLBACK_SHA
         assets = self.bundle / "assets"
         if not assets.exists():
             assets.mkdir(parents=True)
@@ -117,18 +119,22 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
         self.assertEqual(gate.verified_artifact(Path(cwd), self.scope["sha"]), self.scope["artifact"])
         self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "pending")
         records = self.state["deployments"]
-        self.previous = {"wall": NEW, "rollback": RESTORED}[self.op]
+        self.previous = {"wall": NEW, "restore": OLD, "rollback": RESTORED}[self.op]
         for row in records:
             if TEST_ORIGIN in row["aliases"]:
                 row["aliases"] = []
                 row["fixture_access"] = False
-        records.append(deployment(self.previous, self.scope["sha"], self.op == "wall"))
+        row = deployment(self.previous, self.scope["sha"], self.op in ("wall", "restore"))
+        row.update(deepcopy(self.state["project"]["deployment_configs"]["preview"]))
+        records.append(row)
         return self.previous
 
     def invoke(self, *extra, smoke=None, runner=True):
         args = ["deploy-script", "standing-test", self.op, str(self.bundle), str(self.receipt)]
         if self.op != "baseline":
             args += ["--baseline", str(self.base)]
+        if self.op == "restore":
+            args += ["--rehearsal", str(self.root / "wall.json")]
         with patch.object(sys, "argv", args + list(extra)), patch.object(
                 gate, "test_access", return_value=("mock", "sample")) as access, patch.object(
                 gate, "smoke", side_effect=smoke) as check:
@@ -137,7 +143,7 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
             access.assert_not_called()
         else:
             access.assert_called_once()
-            self.assertEqual(check.call_count, 2 if self.op == "wall" else 1)
+            self.assertEqual(check.call_count, 2 if self.op in ("wall", "restore") else 1)
             check.assert_called_with(TEST_ORIGIN, access=("mock", "sample"))
         return json.loads(self.receipt.read_bytes())
 
@@ -320,7 +326,6 @@ class StandingTest(InPlaceChecks, unittest.TestCase):
             self.invoke(smoke=drift)
         self.assertEqual(json.loads(self.base.read_bytes())["status"], "pending")
         self.runner.upload.assert_not_called()
-
 
     def test_standing_credentials_only_from_bounded_private_pipe(self):
         with patch.dict(os.environ, {}, clear=True), self.assertRaises(gate.Refusal):
