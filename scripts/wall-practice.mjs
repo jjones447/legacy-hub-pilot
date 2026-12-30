@@ -31,36 +31,67 @@ const fixtures = `WITH practice(id, request_id, body) AS (VALUES
     AND length(trim(writer.first_name)) BETWEEN 1 AND 60
     AND trim(writer.first_name) NOT GLOB '*[^a-zA-Z]*'
     AND substr(trim(writer.last_name),1,1) GLOB '[A-Za-z]'
+), disposable(id, request_id, body) AS (VALUES
+  ('ba8740a2-e278-4458-af42-21c89b923c70','wall_check_174_hide','Walkthrough only — Hide for me.'),
+  ('dc2ae688-a84f-4d78-8fb4-a102ed39435c','wall_check_174_report','Walkthrough only — Report and hide, Other.'),
+  ('41bc6892-5ea4-44ee-9a64-78a5b6162899','wall_check_174_crisis','Walkthrough only — Report and hide, Crisis concern.')
+), visible AS (
+  SELECT p.id, p.request_id, p.body FROM pair JOIN community_wall_post p
+    ON p.owner_id=pair.author AND p.author_label=pair.label AND p.removed_at IS NULL
+  WHERE NOT EXISTS (SELECT 1 FROM community_wall_hide h
+                    WHERE h.viewer_id=pair.viewer AND h.post_id=p.id)
+    AND NOT EXISTS (SELECT 1 FROM community_wall_visibility v
+                    WHERE v.post_id=p.id AND v.action='hide' AND v.revision=(
+                      SELECT max(revision) FROM community_wall_visibility WHERE post_id=p.id))
 ), reserved AS (
-  SELECT p.* FROM community_wall_post p
+  SELECT p.id FROM community_wall_post p
   WHERE p.id IN (SELECT id FROM practice) OR p.request_id IN (SELECT request_id FROM practice)
+), samples AS (
+  SELECT p.id FROM community_wall_post p
+  WHERE p.id IN (SELECT id FROM disposable) OR p.request_id IN (SELECT request_id FROM disposable)
+), counts AS (
+  SELECT (SELECT count(*) FROM pair) AS eligible_pairs,
+         (SELECT count(*) FROM reserved) AS reserved_posts,
+         (SELECT count(*) FROM practice JOIN visible USING(id,request_id,body)) AS visible_practice_posts
+), recent AS (
+  SELECT created_at FROM community_wall_post JOIN pair ON owner_id=pair.author
+  WHERE created_at>unixepoch()-3600
 )`;
 
-export function practiceSQL(mode) {
-  if (mode === 'seed') return fixtures + `
+// Only fixed SQL fragments are selected. Never interpolate a caller-supplied identifier.
+// Count removed posts too. A batch of three fits only when two or fewer remain.
+function insert(disposable) {
+  const source = disposable ? 'disposable' : 'practice';
+  const guard = disposable
+    ? 'reserved_posts=3 AND visible_practice_posts=3 AND NOT EXISTS (SELECT 1 FROM samples)'
+    : 'reserved_posts=0';
+  return fixtures + `
 INSERT INTO community_wall_post (id, owner_id, request_id, author_label, body)
-SELECT practice.id, pair.author, practice.request_id, pair.label, practice.body
-FROM pair CROSS JOIN practice
-WHERE NOT EXISTS (SELECT 1 FROM reserved)
-  AND (SELECT count(*) FROM community_wall_post
-       WHERE owner_id=pair.author AND created_at>unixepoch()-3600)<=2
+SELECT f.id, pair.author, f.request_id, pair.label, f.body
+FROM pair CROSS JOIN ${source} f CROSS JOIN counts
+WHERE ${guard} AND (SELECT count(*) FROM recent)<=2
 RETURNING 1 AS inserted;`;
-  if (mode === 'check') return fixtures + `
-SELECT (SELECT count(*) FROM pair) AS eligible_pairs,
-       (SELECT count(*) FROM reserved) AS reserved_posts,
-       (SELECT count(*) FROM pair CROSS JOIN practice f JOIN reserved p
-        ON p.id=f.id AND p.request_id=f.request_id AND p.owner_id=pair.author
-        WHERE p.body=f.body AND p.author_label=pair.label AND p.removed_at IS NULL
-          AND NOT EXISTS (SELECT 1 FROM community_wall_hide h
-                          WHERE h.viewer_id=pair.viewer AND h.post_id=p.id)
-          AND NOT EXISTS (SELECT 1 FROM community_wall_visibility v
-                          WHERE v.post_id=p.id AND v.action='hide' AND v.revision=(
-                            SELECT max(revision) FROM community_wall_visibility WHERE post_id=p.id))
-       ) AS visible_practice_posts;`;
-  throw Error('Expected check or seed');
+}
+
+export function practiceSQL(mode) {
+  if (mode === 'seed') return insert(false);
+  if (mode === 'disposable-seed') return insert(true);
+  if (mode === 'check') return fixtures + '\nSELECT * FROM counts;';
+  if (mode === 'disposable-check') return fixtures + `
+SELECT counts.*,
+       (SELECT count(*) FROM samples) AS disposable_posts,
+       (SELECT count(*) FROM disposable JOIN visible USING(id,request_id,body)) AS visible_disposable_posts,
+       (SELECT count(*) FROM disposable d JOIN community_wall_post p USING(id,request_id)
+        JOIN pair ON p.owner_id=pair.author WHERE p.removed_at IS NOT NULL) AS removed_disposable_posts,
+       (SELECT count(*) FROM community_wall_hide h JOIN samples ON samples.id=h.post_id
+        WHERE h.reported_at IS NOT NULL AND h.dismissed_at IS NULL) AS open_sample_reports,
+       coalesce((SELECT created_at+3600-unixepoch() FROM recent
+                 ORDER BY created_at DESC LIMIT 1 OFFSET 2),0) AS wait_seconds
+FROM counts;`;
+  throw Error('Expected check, seed, disposable-check or disposable-seed');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv.length !== 3) throw Error('Usage: node scripts/wall-practice.mjs check|seed');
+  if (process.argv.length !== 3) throw Error('Usage: node scripts/wall-practice.mjs check|seed|disposable-check|disposable-seed');
   console.log(practiceSQL(process.argv[2]));
 }

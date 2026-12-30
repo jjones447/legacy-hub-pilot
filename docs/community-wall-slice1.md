@@ -214,7 +214,12 @@ account. Leave prior trial data outside the rehearsal. Reconcile
 the active `staff_member` roster and enabled `community_wall_moderator` rows
 separately. These commands cannot grant access or create accounts.
 
-Before seeding, sign in as an active test admin. Choose **Open Test Caregiver Portal**
+For the [single-install path](operations/governed-deploy.md#single-installation-for-the-solo-visit),
+first verify both accounts against the approved proposed pairing under custody.
+The incumbent still points to the original account. Perform the browser check
+below immediately **after** the installation, before any customer handoff.
+
+For an already installed Wall, before seeding, sign in as an active test admin. Choose **Open Test Caregiver Portal**
 and follow the one-use link to the intended fictional reader's **Community wall**.
 Stop if any step fails or the identity differs. Use the same configured inbox values
 for both statements. Practice addresses must be printable ASCII without spaces,
@@ -258,6 +263,44 @@ normalization. Report only aggregate counts.
 
 Post, report and review timestamps use Central Time (America/Chicago), including
 daylight saving. No email, Worker or browser session is started by this helper.
+
+## Disposable walkthrough posts
+
+Use the same approved reader, inbox and distinct fictional author as above.
+Never use the three reserved posts for moderation. These additional commands
+also print only parameterized SQL.
+
+```sh
+node scripts/wall-practice.mjs disposable-check
+node scripts/wall-practice.mjs disposable-seed
+```
+
+1. After the verified baseline and approved migration, prepare the reserved
+   three early in the window. Check for 1/3/3, zero disposable posts and
+   zero open sample reports. Wait for `wait_seconds` to reach zero, then check
+   again. A batch at 15:05 UTC normally allows the next after 16:05 UTC.
+   Count every post by that author in the last hour, including removals.
+   Stop if the freeze cannot accommodate both batches and verification.
+2. Run `disposable-seed` once with the same private bindings. It inserts all
+   three only if the author has at least three of five slots left and the
+   reserved three are visible. Recheck 1/3/3 plus three disposable posts,
+   three visible and zero open sample reports. A partial set or conflicting
+   key needs reconciliation. Never backdate, replace or reset posts.
+3. After installation use **Open Test Caregiver Portal** and **Continue**.
+   Check desktop and phone, Profile save and reload, future Respite date,
+   Journey, Saved Resources, owner controls, Central Time, logout and absence
+   of a second sign-in. Use the labeled samples once across the two layouts.
+   **Hide for me** creates no report. Use **Report and hide** on separate
+   samples for **Other** and **Crisis concern**. Confirm two distinct items
+   with correct reasons and no reporter details in **Community wall reports**.
+   Resolve one and verify the other remains. Crisis proves queueing only.
+4. Resolve the remaining report. Verify Staff hide, restore and confirmed
+   removal on reported and unreported samples. Clean up only identified test
+   material. Require 1/3/3 again, both non-owner controls on each reserved
+   post, three removed disposable posts, zero visible disposable posts and
+   zero open sample reports. Verify prior records and approved access remain.
+   Report only counts. Repeating a destructive action needs fresh approved
+   samples. Re-running the seed cannot undo a hide, report or removal.
 
 ## Two-member rehearsal on Customer-Test
 

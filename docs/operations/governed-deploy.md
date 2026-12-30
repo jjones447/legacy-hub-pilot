@@ -74,7 +74,7 @@ Keep sibling previews and production unchanged.
   `upload_config`. Read the installed configuration from each deployment itself.
   Include only checked nonsecret variables and redacted presence metadata.
   The installed projection must match the proposed fields after upload.
-- Authorize only `preview_strategy: "locked-restore"`. Supply
+- Authorize either `locked-solo` or `locked-restore` as described below. Supply
   `locked_preview_ready: true` only when the protected launcher can enforce
   the window below for both release and rollback. The command coordinates
   the steps in `scripts/standing_preview.py`. The operator supplies the lock
@@ -93,7 +93,7 @@ Keep sibling previews and production unchanged.
   and `PORTAL_TEST_INBOX_CAREGIVER_ID` directly under custody. Resolve each
   independently to `respite_role` and `inbox_role` (`original` or `wall-primary`).
   Reject unknown or unequal owners. Preserve the Respite Staff assignment.
-- Require `restore_mail: true` in scope. The launcher checks that the designated
+- For the two-phase path require `restore_mail: true` in scope. The launcher checks that the designated
   Vaultwarden recovery item is authorized for this preview and retrievable on
   each inspection. Return only `vaultwarden_item_authorized: true` and
   `mail_restore_ready: true`. Read mail presence independently on Pages.
@@ -101,7 +101,68 @@ Keep sibling previews and production unchanged.
   Omit the key only for confirmed absence during rehearsal. Stop on unknown
   status. These observations cannot prove secret byte equality or delivery.
 
-### Locked Preview window
+### Single installation for the solo visit
+
+Use [Option 2](https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8234869938)
+only for the approved fictional Customer-Test visit. The operator must confirm
+the original approval, exact review and Area 7 go-ahead. Limit the release
+scope to the Dec 31 15:00–17:00 UTC freeze or a newly authorized window.
+Before migration or grants, verify that the existing protected launcher can
+pass all four smoke routes. Human Access admission alone is insufficient.
+A sign-in page, redirect to Access or unavailable service identity stops the run.
+
+1. Use `preview_strategy: "locked-solo"` and `restore_mail: false` for
+   **baseline**, **solo** and any **rollback**. Mail stays present throughout.
+   Never retrieve, remove or replace it. Verify the export and Wall-off
+   baseline as in step 1 of the two-phase sequence below. Use a fresh
+   version 5 baseline for this strategy. Confirm `walkthrough.approved` and
+   `walkthrough.retention_approved` from the authorized test-site grant
+   [decision](https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8234985283).
+2. Under separate authority apply the additive schema and prepare the same
+   two approved synthetic members and paired primary Respite eligibility as
+   in step 2 below. Verify the original record and all ten trial counts.
+   Require independent `walkthrough` flags `access_admitted`, `active_admin`,
+   `wall_moderator` and `customer_moderator_preserved` for the operator and
+   the separate customer grant. Supply the [sample counts](../community-wall-slice1.md#disposable-walkthrough-posts)
+   from `disposable-check` as `practice`. Budget at least an hour between
+   batches **before** the upload. Clear Wall sessions. Keep rehearsal off and
+   omit all second-login settings. No grant or D1 write runs through this CLI.
+3. Invoke the protected launcher with
+   `standing-test solo WALL_BUNDLE NEW_RECEIPT --baseline VERIFIED_BASELINE --offline docs/operations/wall-offline-receipt.json`.
+   Pin `offline_digest` to the exact SHA-256 of the reviewed LF receipt.
+   This binds the 59 offline checks at `2fad8637` to Wall source `25e7d1c2`
+   and the operator's sealed manifest `85fc2626…`. Verify that bundle's
+   assets separately at each preflight. Never relabel this evidence as a
+   hosted rehearsal. The old `restore` still requires a verified hosted
+   installation and the corresponding two-person acceptance.
+4. Use the same exclusive freeze, readbacks, one upload, mandatory
+   `finally` recovery and smoke checks as below. The window adapter instead
+   implements `snapshot_preserving_mail(preview_digest=...)`,
+   `patch_preserving_mail(deployment_digest=...)` and
+   `restore_preserving_mail(preview_digest=...)`. Each returns `True` only
+   upon confirmation. Omit the mail key from **both** patches. Never pass
+   `mail_source=None` to the old adapter. Verify `mail_untouched` on every
+   inspection from binding presence and operator evidence of omission.
+5. Compare full `CF_ACCESS_AUD` privately with the authoritative Access
+   application for each side. Return `access_aud_verified: true` and
+   `access_aud_prefix` as a label on each configuration. Use `4f4e1952`
+   on the incumbent, target, temporary settings and installed deployment.
+   Restore shared `09f479f2` and the exact saved preview projection in
+   `finally`. Represent both the audience and `PORTAL_RESPITE_TEST_STAFF_EMAIL`
+   only as redacted presence (`{"type":"secret_text"}`) in `env_vars`.
+   The Staff binding belongs only on Customer-Test. Verify the customer
+   business admin assignment under custody and return `respite_staff_verified`
+   for the proposal, temporary readback and installed deployment. Preserve
+   the team domain and all unrelated protected settings.
+6. A verified solo receipt still requires the desktop and phone walkthrough.
+   Hosted two-member interaction and independent logout remain untested.
+   Mail-provider acceptance is unknown and customer Staff Respite is untested.
+   Keep handoff stopped on any failure. For approved recovery use
+   `standing-test rollback ORIGINAL_BUNDLE NEW_RECEIPT --baseline VERIFIED_BASELINE`
+   with the same solo strategy, original pairing, both switches off, mail
+   untouched and Wall sessions cleared. Retain all prior data and previews.
+
+### Locked Preview window for the two-phase path
 
 Follow [the in-place decision](https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8232695253)
 and [mail timing clarification](https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8232827648)
@@ -141,7 +202,7 @@ All acknowledgements and lock checks below must return the boolean `True`.
    shared settings before lifting the freeze. A failed readback is an incident,
    never evidence of successful recovery.
 
-### Sequence
+### Two-phase sequence
 
 1. **Baseline** — Before changes, export and verify the serving database and
    seal the recovery bundle. Record the one original caregiver's fingerprint.

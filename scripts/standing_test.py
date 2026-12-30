@@ -29,22 +29,17 @@ SHARED_DB = "42be536c-e354-44c7-b246-2dcac18d8ac6"
 PRODUCTION_DB = "3c06c3cb-e1a6-426c-ad85-0b8c94616ed2"
 SCHEMA = Path(__file__).resolve().parents[1] / "schema/candidates/community_wall.sql"
 TARGET = "standing-test-only"
-WALL = "PORTAL_COMMUNITY_WALL_ENABLED"
-PRACTICE = "PORTAL_WALL_REHEARSAL_ENABLED"
-FEATURES = {
-    "ENVIRONMENT": "preview", "CAREGIVER_JOURNEY": "1", "PORTAL_PROFILE_ENABLED": "1",
-    "PORTAL_RESPITE_TEST_ENABLED": "1", "PORTAL_SAVED_RESOURCES_ENABLED": "1",
-    "PORTAL_SUPPORT_REQUEST_ENABLED": "0", "PORTAL_TEST_INBOX_ENABLED": "1",
-    "PORTAL_PREVIEW_MAIL_ENABLED": "true", "NEWSLETTER_PREVIEW_ALLOWLIST": "delivered@resend.dev",
-}
+settings = runpy.run_path(str(Path(__file__).with_name("standing_settings.py")))
+WALL, PRACTICE = settings["WALL"], settings["PRACTICE"]
+WALL_OPS = ("wall", "restore", "solo")
 TRIAL_TABLES = ("respite_request", "respite_participant", "caregiver_need", "caregiver_need_event",
                 "support_recommendation", "support_delivery", "support_feedback", "portal_support_request",
                 "caregiver_profile", "wellness_checkin")
 
 
 def validate_scope(g, s, op):
-    g.require(op in ("baseline", "wall", "restore", "rollback") and s["operation"] == op
-              and s["preview_strategy"] == "locked-restore"
+    settings["check_strategy"](g, s, op)
+    g.require(s["operation"] == op
               and s["target"] == TARGET and s["project"] == g.STANDING_TEST_PROJECT
               and s["branch"] == BRANCH and s["environment"] == "preview",
               "Expected approved standing TEST scope")
@@ -55,8 +50,7 @@ def validate_scope(g, s, op):
     g.matched(g.DIGEST, s["backup_digest"], "approved export proof")
     g.matched(g.DIGEST, s["production_digest"], "unchanged production fingerprint")
     g.matched(g.UUID, s["previous"], "prior deployment")
-    g.require(s["sha"] == (WALL_SHA if op in ("wall", "restore") else ROLLBACK_SHA), "Unapproved release SHA")
-    g.require(s["restore_mail"] is True, "Expected a mail-enabled incumbent and recovery plan")
+    g.require(s["sha"] == (WALL_SHA if op in WALL_OPS else ROLLBACK_SHA), "Unapproved release SHA")
     g.matched(g.DIGEST, s["preview_digest"], "unchanged shared preview defaults")
     if op != "baseline":
         g.matched(g.DIGEST, s["upload_digest"], "scoped upload configuration")
@@ -68,7 +62,7 @@ def validate_scope(g, s, op):
         g.matched(g.DIGEST, s["rehearsal_digest"], "approved Wall receipt")
     else:
         g.require(s.get("rehearsal_digest") is None, "Unexpected rehearsal proof")
-    if op in ("baseline", "wall"):
+    if op in ("baseline", "wall", "solo"):
         g.require(s["previous"] == ROLLBACK_ID, "Expected pinned Wall-off deployment")
     g.matched(g.DIGEST, s["artifact"], "reviewed bundle")
     g.require(g.utc(s["valid_from"]) <= datetime.now(timezone.utc) < g.utc(s["valid_until"]),
@@ -83,31 +77,6 @@ def identity(s):
     keys = ("account", "project_id", "project", "database", "origin", "branch",
             "environment", "backup_digest", "production_digest", "preview_digest", "preview_strategy", "restore_mail")
     return {k: s[k] for k in keys}
-
-
-def check_flags(g, config, s):
-    """Check a deployment or its proposed configuration, never project defaults."""
-    env = config["env_vars"]
-    g.require(config["d1_databases"] == {"LEGACY_DB": {"id": s["database"]}}
-              and config["compatibility_date"] == "2026-07-01",
-              "Wrong serving database or compatibility date")
-    g.require(all(env[k]["value"] == v for k, v in FEATURES.items())
-              and env["PORTAL_RESPITE_TEST_ORIGIN"]["value"] == s["origin"]
-              and env.get("ALLOW_DEV_CONSOLE", {}).get("value") != "1",
-              "Customer-Test feature settings changed")
-    mail = "EMAIL_API_KEY" in env
-    if mail:
-        # Pages redacts secret_text. Presence and authorized custody are separate evidence.
-        g.require(env["EMAIL_API_KEY"] == {"type": "secret_text"}, "Expected redacted mail binding")
-    flags = tuple(env.get(k, {"value": "0"})["value"] for k in (WALL, PRACTICE))
-    mode = {("0", "0", True): "baseline", ("1", "1", False): "wall",
-            ("1", "0", True): "restore"}.get((*flags, mail))
-    g.require(mode is not None, "Inconsistent Wall, rehearsal or mail settings")
-    g.require(config["protected_bindings_verified"] is True and config["respite_matches_inbox"] is True
-              and config["respite_role"] == config["inbox_role"] == (
-                  "original" if mode == "baseline" else "wall-primary"),
-              "Protected settings or approved Staff and Respite owner pairing not verified")
-    return mode
 
 
 def check_rehearsal(g, args, s):
@@ -185,16 +154,15 @@ def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False, 
     op = s["operation"]
     target_mode = "baseline" if op == "rollback" else op
     g.require(state["locked_preview_ready"] is True, "Locked preview recovery unavailable")
-    if op in ("wall", "restore"):
+    if op in WALL_OPS:
         g.require(state["database"]["wall_primary_staff_respite_enabled"] is True,
                   "Staff Respite eligibility missing for primary Wall member")
-    g.require(state["mail_restore_ready"] is True and state["vaultwarden_item_authorized"] is True,
-              "Approved Vaultwarden recovery source not retrievable")
+    settings["check_inventory"](g, state, s, defaults, temporary)
     if op == "restore":
         g.require(state["rehearsal_passed_for"] == s["previous"], "Two-member rehearsal not verified")
     if op != "baseline":
         target = state["upload_config"]
-        g.require(check_flags(g, target, s) == target_mode
+        g.require(settings["check_flags"](g, target, s, proposed=True) == target_mode
                   and g.object_hash(g.stable_json(target)) == s["upload_digest"],
                   "Wrong scoped upload configuration")
     check_database(g, state["database"], s, baseline)
@@ -203,12 +171,12 @@ def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False, 
     g.require(all(counts[k] >= prior for k, prior in count_floor.items()),
               "Trial table count decreased during release; reconcile before retrying")
     count_floor.update(counts)
-    if op == "baseline" or (op == "wall" and not after):
+    if op == "baseline" or (op in ("wall", "solo") and not after):
         g.require(all(n == 0 for n in counts.values()),
                   "Reconcile new trial entries before switching")
     # The pinned pre-Wall build cannot revoke Wall sessions. The custodian
     # clears them separately before activation and confirms cleanup on restore.
-    if (op in ("wall", "restore") and not after) or (op == "rollback" and after):
+    if (op in WALL_OPS and not after) or (op == "rollback" and after):
         g.require(state["database"]["wall_sessions_clear"] is True,
                   "Outstanding Wall sessions must be invalidated")
     history = state["deployments"]
@@ -239,7 +207,7 @@ def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False, 
         if uid == expected or (baseline and uid == baseline["deployment"]):
             sha = g.matched(g.SHA, meta["commit_hash"], "installed SHA")
             g.confirmed_deployment(row, sha, BRANCH, "preview", PREVIEW_DB)
-            mode = check_flags(g, row, s)
+            mode = settings["check_flags"](g, row, s, proposed=after and uid == expected)
             wall = mode != "baseline"
             if uid == expected:
                 if after:
@@ -263,7 +231,8 @@ def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False, 
     elif after:
         g.require(active == (s["sha"], target_mode), "Wrong installed revision or Wall mode")
     elif op == "rollback":
-        g.require(active in ((WALL_SHA, "wall"), (WALL_SHA, "restore")), "Wrong recovery source")
+        modes = ("solo",) if s["preview_strategy"] == "locked-solo" else ("wall", "restore")
+        g.require(active[0] == WALL_SHA and active[1] in modes, "Wrong recovery source")
     else:
         prior = (WALL_SHA, "wall") if op == "restore" else (ROLLBACK_SHA, "baseline")
         g.require(active == prior, "Wrong prior Wall revision or mode")
@@ -271,6 +240,7 @@ def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False, 
 
 
 def baseline_copy(g, args, s):
+    settings["check_offline"](g, args, s)
     check_rehearsal(g, args, s)
     if args.operation == "baseline":
         g.require(args.baseline is None, "No prior receipt for a first install")
@@ -288,7 +258,7 @@ def baseline_copy(g, args, s):
     g.matched(g.UUID, b["deployment"], "rollback deployment")
     g.matched(g.DIGEST, b["artifact"], "rollback artifact")
     g.matched(g.SHA, b["sha"], "rollback SHA")
-    if args.operation == "wall":
+    if args.operation in ("wall", "solo"):
         g.require(s["previous"] == b["deployment"], "Expected the verified first baseline")
     if args.operation == "rollback":
         g.require((s["artifact"], s["sha"]) == (b["artifact"], b["sha"]),
@@ -332,8 +302,10 @@ def run(g, args, custodian):
                    artifact=s["artifact"], sha=s["sha"], previous=s["previous"],
                    rollback=ROLLBACK_ID, upload_digest=s["upload_digest"],
                    baseline_digest=s["baseline_digest"], rehearsal_digest=s.get("rehearsal_digest"),
-                   wall=args.operation in ("wall", "restore"), status="plan" if planning else "pending")
+                   wall=args.operation in WALL_OPS, status="plan" if planning else "pending")
 
+    if args.operation == "solo":
+        receipt.update(offline_digest=s["offline_digest"], **settings["LIMITATIONS"])
     with args.receipt.open("xb") as out:
         def record():
             out.seek(0)
@@ -358,7 +330,7 @@ def run(g, args, custodian):
                            verified_at=datetime.now(timezone.utc).isoformat())
             record()
             return
-        if args.operation in ("wall", "restore"):
+        if args.operation in WALL_OPS:
             g.smoke(s["origin"], access=access)
         with tempfile.TemporaryDirectory() as tmp:
             staged = Path(tmp)
@@ -366,8 +338,7 @@ def run(g, args, custodian):
             shutil.copyfile(args.artifact / "release.json", staged / "release.json")
 
             def preflight(*, temporary):
-                if not temporary:
-                    bundle(g, staged, s)
+                bundle(g, staged, s)
                 latest = inspect_state(g, custodian.inspect(), s, s["previous"], baseline, count_floor,
                                        temporary=temporary)
                 g.require(latest == prior and custodian.authorize() == s, "Preflight or approval changed")
