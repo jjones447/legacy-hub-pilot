@@ -475,3 +475,20 @@ test('Staff can page to a dismissed post and cannot remove it after another deci
   assert.equal(m.root.textContent,'');
   assert.equal(f.raw.prepare('SELECT body FROM community_wall_post WHERE id=?').get(id).body,'Earlier sample');
 });
+
+test('member feed, Staff reports and review show the local Central date through daylight saving',async t=>{
+  const f = fixture(t), author = await user(t,f,'cg_a');
+  await author.submit('January evening');
+  const reader = await user(t,f,'cg_b');
+  reader.find('select').value='privacy';
+  await reader.click('Confirm report and hide');
+  f.raw.exec(`UPDATE community_wall_post SET created_at=unixepoch('2027-01-03T00:15:00Z');
+    UPDATE community_wall_hide SET reported_at=unixepoch('2027-07-03T00:15:00Z')`);
+  await author.click('Refresh');
+  const winter = /Jan 2, 2027,? (?:at )?6:15\sPM CST/;
+  assert.match(author.root.textContent,winter);
+  const staff = await user(t,f,mod,true);
+  assert.match(staff.root.textContent,/Jul 2, 2027,? (?:at )?7:15\sPM CDT/);
+  await staff.click('Review wall posts');
+  assert.match(staff.root.textContent,winter);
+});
