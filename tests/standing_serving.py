@@ -208,3 +208,47 @@ class ServingChecks:
         self.assertEqual(row["respite_role"], "original")
         self.assertEqual(row["inbox_role"], "original")
         self.assertEqual(self.state["database"]["table_counts"]["caregiver_profile"], 1)
+
+    def test_restore_stops_before_upload_if_trial_rows_disappear(self):
+        self.installed()
+        self.prepare("restore")
+        counts = self.state["database"]["table_counts"]
+        counts["respite_request"] = 1
+        def lose_request(*args, **kwargs):
+            counts["respite_request"] = 0
+            counts["caregiver_profile"] = 1
+        with self.assertRaisesRegex(SystemExit, "count decreased"):
+            self.invoke(smoke=lose_request)
+        self.assertEqual(self.runner.upload.call_count, 1)
+        self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "pending")
+
+    def test_rollback_never_verifies_if_trial_rows_disappear_after_upload(self):
+        self.installed()
+        self.prepare("rollback")
+        counts = self.state["database"]["table_counts"]
+        counts["caregiver_profile"] = 1
+        def lose_profile(*args, **kwargs):
+            counts["caregiver_profile"] = 0
+        with self.assertRaisesRegex(SystemExit, "count decreased"):
+            self.invoke(smoke=lose_profile)
+        self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "uploaded")
+
+    def test_restore_allows_trial_growth_between_inspections(self):
+        self.installed()
+        self.prepare("restore")
+        counts = self.state["database"]["table_counts"]
+        def add_answer(*args, **kwargs):
+            counts["caregiver_need"] += 1
+        self.assertEqual(self.invoke(smoke=add_answer)["status"], "verified")
+        self.assertEqual(counts["caregiver_need"], 2)
+
+    def test_growth_sets_new_floor_even_with_reused_inspection_object(self):
+        self.installed()
+        self.prepare("restore")
+        self.runner.inspect.side_effect = lambda: self.state
+        counts = self.state["database"]["table_counts"]
+        def change(*args, **kwargs):
+            counts["caregiver_need"] = 1 if self.runner.upload.call_count == 1 else 0
+        with self.assertRaisesRegex(SystemExit, "count decreased"):
+            self.invoke(smoke=change)
+        self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "uploaded")

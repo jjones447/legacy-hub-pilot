@@ -125,6 +125,12 @@ Keep sibling previews and production unchanged.
    records and additive tables. Verify inactive deployments cannot access
    the fixtures. Recheck the earlier features on the same link.
 
+Each inspection compares each trial table with the preceding inspection in
+the same operation. Growth sets a new minimum. A decrease stops the operation
+and leaves an existing receipt pending or uploaded for reconciliation. Counts
+cannot detect edits or replacements that preserve a total. The separate
+fingerprint check still applies to the original caregiver.
+
 Use a new receipt path per operation. Reconcile any pending or uploaded
 result with the provider before retrying. Keep backups and binding values
 private. The source PR grants no deployment or customer communication authority.

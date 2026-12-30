@@ -171,7 +171,7 @@ def check_database(g, db, s, baseline):
                   "Expected backup, verified baseline, additive Wall schema and two fictional members")
 
 
-def inspect_state(g, state, s, expected, baseline, *, after=False):
+def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False):
     """Check the exact serving alias, production boundary and retained previews."""
     p = state["project"]
     g.require(state["complete"] is True and state["access_enforced"] is True
@@ -200,8 +200,13 @@ def inspect_state(g, state, s, expected, baseline, *, after=False):
                   and g.object_hash(g.stable_json(target)) == s["upload_digest"],
                   "Wrong scoped upload configuration")
     check_database(g, state["database"], s, baseline)
+    # Snapshot scalars separately. The launcher may reuse its inventory object.
+    counts = {k: state["database"]["table_counts"][k] for k in TRIAL_TABLES}
+    g.require(all(counts[k] >= prior for k, prior in count_floor.items()),
+              "Trial table count decreased during release; reconcile before retrying")
+    count_floor.update(counts)
     if op == "baseline" or (op == "wall" and not after):
-        g.require(all(state["database"]["table_counts"][k] == 0 for k in TRIAL_TABLES),
+        g.require(all(n == 0 for n in counts.values()),
                   "Reconcile new trial entries before switching")
     # The pinned pre-Wall build cannot revoke Wall sessions. The custodian
     # clears them separately before activation and confirms cleanup on restore.
@@ -313,7 +318,8 @@ def run(g, args, custodian):
     if not planning:
         launcher_scope(g, s)
         state = custodian.inspect()
-    prior = inspect_state(g, state, s, s["previous"], baseline)
+    count_floor = {}
+    prior = inspect_state(g, state, s, s["previous"], baseline, count_floor)
     receipt = dict(identity(s), standing_test_version=4, target=TARGET, operation=args.operation,
                    artifact=s["artifact"], sha=s["sha"], previous=s["previous"],
                    rollback=ROLLBACK_ID, upload_digest=s["upload_digest"],
@@ -335,7 +341,7 @@ def run(g, args, custodian):
         if args.operation == "baseline":
             # Record the live incumbent only after a fresh post-smoke read.
             g.smoke(s["origin"], access=access)
-            current = inspect_state(g, custodian.inspect(), s, ROLLBACK_ID, None)
+            current = inspect_state(g, custodian.inspect(), s, ROLLBACK_ID, None, count_floor)
             g.require(current == prior and custodian.authorize() == s, "Preflight or approval changed")
             launcher_scope(g, s)
             validate_scope(g, s, args.operation)
@@ -351,7 +357,7 @@ def run(g, args, custodian):
             shutil.copytree(args.artifact / "assets", staged / "assets", symlinks=True)
             shutil.copyfile(args.artifact / "release.json", staged / "release.json")
             bundle(g, staged, s)
-            latest = inspect_state(g, custodian.inspect(), s, s["previous"], baseline)
+            latest = inspect_state(g, custodian.inspect(), s, s["previous"], baseline, count_floor)
             g.require(latest == prior and custodian.authorize() == s, "Preflight or approval changed")
             validate_scope(g, s, args.operation)
             launcher_scope(g, s)
@@ -366,7 +372,7 @@ def run(g, args, custodian):
         record()
 
         def verify():
-            rows = inspect_state(g, custodian.inspect(), s, uid, baseline, after=True)
+            rows = inspect_state(g, custodian.inspect(), s, uid, baseline, count_floor, after=True)
             launcher_scope(g, s)
             g.require(custodian.authorize() == s, "Approval changed during verification")
             g.require({k: v for k, v in rows.items() if k != uid} == prior, "Deployment history changed")
