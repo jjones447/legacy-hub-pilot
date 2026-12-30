@@ -12,7 +12,11 @@ import { runBackup } from '../workers/backup/candidates/pre-return-bounded.mjs';
 import { restoreDatabase, buildInsertSql } from '../scripts/restore-from-backup.mjs';
 
 const producerUrl = new URL('../workers/backup/candidates/pre-return-bounded.mjs', import.meta.url);
-const producerHash = 'b1952c13aaef158559acb2c4d7b4910d0b39441522c80ff28bda7f985ca2953d';
+// #174 changes the catalog, so qualify the new producer AND its shared scope.
+// The old candidate's approval does not transfer to this revision.
+const producerHash = 'b9eca87426e0f61c8f3aa37f1d68121211a602939589f769a621af6450fba5a3';
+const scopeUrl = new URL('../workers/backup/src/shared-backup-scope.mjs', import.meta.url);
+const scopeHash = 'd7d03bbaf34ee15589338e6549276617c6379db2f8a942fee528e73a7815ffba';
 const plain = value => JSON.parse(JSON.stringify(value));
 const auditFields = ['id', 'actor', 'action', 'entity', 'entity_id', 'before_json', 'after_json', 'at'];
 const originalAudit = [
@@ -35,7 +39,11 @@ test('restore SQL encodes NUL-bearing text without changing text type, suffix, q
     assert.ok(!sql.includes('\u0000'), 'SQL source contains no literal NUL');
     assert.ok(sql.includes("'O''Example'"), 'ordinary quoted literals retain their existing form');
     database.exec(sql);
-    assert.deepEqual(database.prepare('SELECT value FROM fictional ORDER BY rowid').all().map(row => row.value), values);
+    // Node 22's SQLite TEXT accessor truncates at embedded NUL. Compare the
+    // actual stored UTF-8 bytes including every suffix, BOM and NULL distinction.
+    const stored = database.prepare('SELECT CAST(value AS BLOB) AS bytes FROM fictional ORDER BY rowid').all();
+    assert.deepEqual(stored.map(row => row.bytes), values.map(value =>
+      value === null ? null : new TextEncoder().encode(value)));
     assert.deepEqual(database.prepare('SELECT typeof(value) AS kind FROM fictional ORDER BY rowid').all().map(row => row.kind),
       ['null', ...values.slice(1).map(() => 'text')]);
   } finally { database.close(); }
@@ -58,7 +66,9 @@ function d1Adapter(database) {
 
 async function capture(t) {
   assert.equal(createHash('sha256').update(readFileSync(producerUrl)).digest('hex'), producerHash,
-    'exercise the exact accepted candidate223 module, unchanged');
+    'exercise the pinned #174 bounded reader');
+  assert.equal(createHash('sha256').update(readFileSync(scopeUrl)).digest('hex'), scopeHash,
+    'exercise the pinned #174 catalog scope');
   const root = mkdtempSync(join(tmpdir(), 'legacy-candidate223-seam-'));
   const source = new DatabaseSync(':memory:');
   const target = new DatabaseSync(':memory:');

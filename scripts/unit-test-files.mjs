@@ -2,6 +2,13 @@
 // requires an explicit source/review change here; filenames alone do not prove
 // absence of runtime effects. The separately gated workerd harness is excluded.
 export const UNIT_TEST_FILES = Object.freeze([
+  'community-wall.test.mjs',
+  'community-wall-alerts.test.mjs',
+  'community-wall-moderation.test.mjs',
+  'community-wall-ui.test.mjs',
+  'community-wall-pages.test.mjs',
+  'community-wall-validation.test.mjs',
+  'shared-backup-scope.test.mjs',
   'partnership-preview.test.mjs',
   'people-add.test.mjs',
   'email-list.test.mjs',

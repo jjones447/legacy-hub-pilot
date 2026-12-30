@@ -7,6 +7,7 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { resolve, join } from 'node:path';
 import vm from 'node:vm';
+import { privateTable } from '../workers/backup/src/shared-backup-scope.mjs';
 
 const source = readFileSync(new URL('../scripts/restore-from-backup.mjs', import.meta.url), 'utf8');
 const start = source.indexOf('export const PROTECTED_DATABASE_ID');
@@ -42,10 +43,14 @@ async function restoreFixture(rows, batchSize = 25, alterRead = value => value) 
     throw new Error('FORBIDDEN_' + kind);
   };
   const sandbox = {
-    ROOT_DIR: root, resolve, join, process: { env: {} },
+    privateTable, ROOT_DIR: root, resolve, join, process: { env: {} },
     existsSync: path => files.has(path),
     readFileSync(path) { assert.ok(files.has(path), 'only virtual fixture input'); return files.get(path); },
-    readdirSync(path) { assert.equal(path, schemaDir); return schemaFiles; },
+    readdirSync(path) {
+      if (path === dumpDir) return ['manifest.json', ...Object.keys(tables).map(t => t + '.json')];
+      assert.equal(path, schemaDir);
+      return schemaFiles;
+    },
     writeFileSync: forbidden('DISK_WRITE'), unlinkSync: forbidden('DISK_DELETE'),
     execSync: forbidden('CHILD_PROCESS'), execFileSync: forbidden('CHILD_PROCESS'),
     console: { log() {}, error() {} }

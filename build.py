@@ -338,6 +338,7 @@ def render_coming_soon_head() -> str:
 def asset_versions() -> dict:
     """Return 12-hex-char SHA-256 prefixes for versioned root stylesheet and script assets."""
     return {
+        "community-wall-ui.mjs": hashlib.sha256((ROOT / "community-wall-ui.mjs").read_bytes()).hexdigest()[:12],
         "portal-respite.css": hashlib.sha256((ROOT / "portal-respite.css").read_bytes()).hexdigest()[:12],
         "portal-respite-bootstrap.mjs": hashlib.sha256((ROOT / "portal-respite-bootstrap.mjs").read_bytes()).hexdigest()[:12],
         "portal-support-ui.css": hashlib.sha256((ROOT / "portal-support-ui.css").read_bytes()).hexdigest()[:12],
