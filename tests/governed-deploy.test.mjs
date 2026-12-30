@@ -10,6 +10,12 @@ test('governed deploy refuses invalid release evidence before provider writes', 
   });
 });
 
+test('standing TEST rehearses baseline, Wall and rollback without provider calls', () => {
+  execFileSync('python3', ['-B', 'tests/standing-test-contract.py'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+});
+
 test('staging is automatic and production credentials require a manual protected lane', () => {
   const workflows = new URL('../.github/workflows/', import.meta.url);
   const staging = readFileSync(new URL('legacy-staging.yml', workflows), 'utf8');

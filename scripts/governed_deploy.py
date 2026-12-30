@@ -9,9 +9,12 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import sqlite3
+import stat
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError
@@ -29,6 +32,7 @@ STAGING_WORKFLOW = ".github/workflows/legacy-staging.yml"
 PROMOTION_WORKFLOW = ".github/workflows/legacy-promote.yml"
 TARGETS = {"staging": ("staging", "preview"), "test": ("customer-test", "preview"),
            "production": ("main", "production")}
+STANDING_TEST_PROJECT = "legacy-hub-customer-test"
 PRODUCTION_ORIGIN = "https://caregiversanctuary.org"
 WRANGLER = Path(__file__).resolve().parents[1] / "node_modules/wrangler/bin/wrangler.js"
 
@@ -220,6 +224,7 @@ def verified_run(run_id, workflow, event, sha=None):
 
 def verified_receipt(path, target, sha, fingerprint, run_id):
     record = json.loads(path.read_bytes())
+    require("standing_test_version" not in record, "Standing TEST cannot be promoted")
     require(record.get("target") == target and record.get("sha") == sha and record.get("artifact") == fingerprint
             and record.get("run_id") == run_id, "Promotion receipt does not match the selected artifact and run")
     matched(UUID, record.get("deployment"), "previous promotion deployment")
@@ -452,9 +457,56 @@ def apply_migrations(database, files):
         wrangler(["d1", "migrations", "apply", "LEGACY_DB", "--remote", "--config", "wrangler.json"], tmp, "LEGACY_CF_D1_TOKEN")
 
 
-def smoke(origin, staging_alias=None):
+def test_access():
+    """Consume one bounded JSON message from a custodian pipe, never an env secret."""
+    error = "Missing or invalid TEST Access input"
+    try:
+        fd = int(os.environ.get("LEGACY_TEST_ACCESS_FD", ""))
+        require(fd >= 3 and stat.S_ISFIFO(os.fstat(fd).st_mode), error)
+        with os.fdopen(fd, "rb", buffering=0) as pipe:
+            deadline = time.monotonic() + 5
+            data = bytearray()
+            while True:
+                remaining = deadline - time.monotonic()
+                require(remaining > 0 and select.select([pipe], [], [], remaining)[0], error)
+                chunk = pipe.read(4097 - len(data))
+                if chunk == b"":
+                    break
+                data.extend(chunk)
+                require(len(data) <= 4096, error)
+        pair = json.loads(data)
+        require(isinstance(pair, dict) and set(pair) == {"client_id", "client_secret"}, error)
+        require(all(isinstance(v, str) and re.fullmatch(r"[!-~]{1,1024}", v) for v in pair.values()), error)
+        return pair["client_id"], pair["client_secret"]
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError):
+        raise Refusal(error) from None
+
+
+def verify_test_body(route, result):
+    if route == "/api/events":
+        body = result.read(1048577)
+        require(len(body) <= 1048576, "Oversized TEST events response")
+        try:
+            payload = json.loads(body)
+        except (ValueError, RecursionError):
+            raise Refusal("Invalid TEST events response") from None
+        require(isinstance(payload, dict) and payload.get("ok") is True and isinstance(payload.get("events"), list),
+                "Unexpected TEST events response")
+    else:
+        titles = {"/": b"Legacy Home & Respite Care Foundation", "/portal": b"Caregiver Portal",
+                  "/profile": b"My Caregiver Profile"}
+        require(b"<title>" + titles[route] in result.read(8192), f"Unexpected TEST page for {route}")
+
+
+def smoke(origin, staging_alias=None, *, access=None):
     opener = build_opener(NoRedirect)
     headers = {"User-Agent": "Mozilla/5.0 (Legacy release smoke)"}
+    if access is not None:
+        require(staging_alias is None and setting("LEGACY_CF_PAGES_PROJECT") == STANDING_TEST_PROJECT
+                and origin == setting("LEGACY_DEPLOY_ORIGIN")
+                and re.fullmatch(r"https://customer-test\.[a-z0-9-]+\.pages\.dev", origin),
+                "Access restricted to the verified standing TEST origin")
+        headers.update({"CF-Access-Client-Id": access[0], "CF-Access-Client-Secret": access[1]})
     for route in ("/", "/portal", "/profile", "/api/events"):
         if staging_alias and not route.startswith("/api/"):
             try:
@@ -475,8 +527,12 @@ def smoke(origin, staging_alias=None):
                 raise Refusal(f"Smoke failed for {route}: HTTP {error.code}") from None
         with result:
             content_type = "application/json" if route.startswith("/api/") else "text/html"
-            require(result.status == 200 and result.headers.get_content_type() == content_type and result.read(1),
+            require(result.status == 200 and result.headers.get_content_type() == content_type,
                     f"Unexpected response for {route}")
+            if access is not None:
+                verify_test_body(route, result)
+            else:
+                require(result.read(1), f"Unexpected response for {route}")
 
 
 def deploy(args):
@@ -552,7 +608,7 @@ def deploy(args):
     print(f"{target} {sha} deployed as {result['deployment']}; rollback {rollback}")
 
 
-def main():
+def main(*, custodian=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     check = commands.add_parser("check")
@@ -565,6 +621,12 @@ def main():
     build = commands.add_parser("seal")
     build.add_argument("root", type=Path)
     build.add_argument("sha")
+    trial = commands.add_parser("standing-test", help="Isolated preview only. Use --plan for offline inspection.")
+    trial.add_argument("operation", choices=("baseline", "wall", "rollback"))
+    trial.add_argument("artifact", type=Path)
+    trial.add_argument("receipt", type=Path, help="New file outside the sealed release")
+    trial.add_argument("--baseline", type=Path, help="Verified first Wall-off receipt")
+    trial.add_argument("--plan", type=Path, help="Offline scope and inventory snapshot, never uploads")
     promote = commands.add_parser("deploy")
     promote.add_argument("target", choices=TARGETS)
     promote.add_argument("sha")
@@ -578,6 +640,8 @@ def main():
     promote.add_argument("--migrations", default="[]")
     args = parser.parse_args()
     try:
+        require(custodian is None or args.command == "standing-test",
+                "The TEST launcher cannot run promotion or release commands")
         if args.command == "check":
             reviewed_main(args.sha, args.wait)
         elif args.command == "verify-run":
@@ -587,11 +651,14 @@ def main():
                 verified_run(args.run_id, PROMOTION_WORKFLOW, "workflow_dispatch")
         elif args.command == "seal":
             seal(args.root, args.sha)
+        elif args.command == "standing-test":
+            from standing_test import run
+            run(sys.modules[__name__], args, custodian)
         else:
             deploy(args)
     except Refusal as error:
         raise SystemExit(str(error)) from None
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
         raise SystemExit("Release input or provider evidence invalid; reconcile before retrying") from None
 
 
