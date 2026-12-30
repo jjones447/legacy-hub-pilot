@@ -1,6 +1,8 @@
 // Cloudflare Worker: Scheduled D1 database backup to private R2 bucket (Slice 10a)
-// Nightly cron dumps all discovered tables to legacy-hub/YYYY-MM-DD/<table>.json + manifest.json
+// Nightly cron dumps shared tables to legacy-hub/YYYY-MM-DD/<table>.json + manifest.json
 // Prunes backups older than 30 days. No public HTTP routes.
+
+import {privateTable, sharedCatalogSql} from '../src/shared-backup-scope.mjs';
 
 export async function pruneOldBackups(bucket, now = new Date(), retentionDays = 30) {
   const cutoffTime = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
@@ -60,7 +62,7 @@ export const PRE_RETURN_LIMITS = Object.freeze({
 });
 const RID = '__legacy_backup_rid', UPPER = '__legacy_backup_upper', BAD = '__legacy_backup_bad', CHUNK = '__legacy_backup_chunk';
 const RESERVED_COLUMNS = new Set(['rowid', '_rowid_', 'oid', RID, UPPER, BAD, CHUNK]);
-const FILTER = "m.type='table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT LIKE '_cf_%'";
+const FILTER = `m.type='table' AND m.name NOT LIKE 'sqlite_%' AND m.name NOT LIKE '_cf_%' AND ${sharedCatalogSql('m.name')}`;
 const CATALOG_SQL = `SELECT CASE WHEN length(CAST(m.name AS BLOB))<=128 THEN m.name ELSE NULL END AS name,CASE WHEN length(CAST(m.sql AS BLOB))<=4096 THEN m.sql ELSE NULL END AS sql FROM sqlite_master m WHERE ${FILTER} ORDER BY m.name LIMIT 33`;
 const SCHEMA_SQL = `SELECT CASE WHEN length(CAST(m.name AS BLOB))<=128 THEN m.name ELSE NULL END AS table_name,p.cid,CASE WHEN length(CAST(p.name AS BLOB))<=128 THEN p.name ELSE NULL END AS column_name,CASE WHEN length(CAST(p.type AS BLOB))<=128 THEN p.type ELSE NULL END AS type,p.pk,p.hidden FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p WHERE ${FILTER} ORDER BY m.name,p.cid LIMIT 3201`;
 const utf8 = text => new TextEncoder().encode(text).byteLength;
@@ -114,7 +116,7 @@ function resultRows(result) {
   return result.results;
 }
 function catalogRows(result) {
-  const rows = resultRows(result);
+  const rows = resultRows(result).filter(row => !privateTable(row?.name));
   if (rows.length > SNAPSHOT_LIMITS.tables) throw new Error("Refusal: D1 snapshot table limit exceeded");
   const names = new Set();
   return rows.map(row => {

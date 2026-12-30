@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, mkdirSync, writeFileSync, unlinkSync, readdirSync, rmdirSync, existsSync, readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { privateTable } from '../workers/backup/src/shared-backup-scope.mjs';
 import { resolve, join, dirname, basename, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
@@ -625,7 +626,7 @@ for (const isLocal of [false, true]) test('SQL argv entry guard: missing project
   ]);
   const writes = [], targetCalls = [], metadataCalls = [];
   const sandbox = {
-    ROOT_DIR: root, resolve, join, dirname, process: { env: {}, execPath: '/synthetic-node.exe' },
+    privateTable, ROOT_DIR: root, resolve, join, dirname, process: { env: {}, execPath: '/synthetic-node.exe' },
     existsSync: path => files.has(path),
     readFileSync(path) { assert.ok(files.has(path)); return files.get(path); },
     readdirSync: () => [],
@@ -642,7 +643,47 @@ for (const isLocal of [false, true]) test('SQL argv entry guard: missing project
   await assert.rejects(restore({ dumpDir, schemaDir, targetDatabase: scratch.name, isLocal }), /REFUSAL:.*project-local Wrangler/);
   assert.deepEqual(metadataCalls, ['npx wrangler d1 list --json'], 'existing verified metadata boundary retained');
   assert.deepEqual(writes, [], 'entry guard precedes config and SQL files');
-  assert.deepEqual(targetCalls, [], 'entry guard is outside swallowed drop-query block');
+  assert.deepEqual(targetCalls, [], 'entry guard precedes catalog lookup');
+});
+
+// Exercise the CLI branch with an isolated virtual filesystem and no child processes.
+for (const isLocal of [true, false]) test('shared CLI restore refuses protected or unverified target before SQL writes, local=' + isLocal, async () => {
+  const source = readFileSync(new URL('../scripts/restore-from-backup.mjs', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('export const PROTECTED_DATABASE_ID'),
+    source.indexOf('// CLI entry point')).replace(/^export /gm, '');
+  const root = resolve('/synthetic-no-filesystem');
+  const dumpDir = join(root, 'dump'), schemaDir = join(root, 'schema');
+  const files = new Map([
+    [join(root, 'node_modules', 'wrangler', 'bin', 'wrangler.js'), ''],
+    [join(dumpDir, 'manifest.json'), '{"tables":{"ordinary":0}}'],
+    [join(dumpDir, 'ordinary.json'), '[]']
+  ]);
+  for (const [response, refusal] of [
+    [[{success:true, results:[{name:'ordinary'}, {name:'Private_Journal_Entry'}]}], /Protected tables/],
+    [[{success:true, results:[{name:'community_wall_session'}]}], /Protected tables/],
+    [[{success:false, results:[]}], /Unverified restore target catalog/],
+    [[], /Unverified restore target catalog/],
+    [[{success:true, results:[{}]}], /Unverified restore target catalog/]
+  ]) {
+    const queries = [], commands = [];
+    const sandbox = {
+      ROOT_DIR: root, resolve, join, dirname, privateTable, process: {env:{}, execPath:'/synthetic-node'},
+      existsSync: path => files.has(path),
+      readFileSync: path => files.get(path),
+      readdirSync: () => [],
+      writeFileSync(path, value) { assert.match(path, /[.]toml$/); files.set(path, value); },
+      unlinkSync(path) { assert.match(path, /[.]toml$/); files.delete(path); },
+      execSync(cmd) { commands.push(cmd); return JSON.stringify([scratch]); },
+      execFileSync(executable, args) { queries.push(args.at(-1)); return JSON.stringify(response); },
+      console: {log(){}, error(){}}
+    };
+    const restore = vm.runInNewContext(body + '\nrestoreDatabase;', sandbox, {timeout:1000});
+    await assert.rejects(restore({dumpDir, schemaDir, targetDatabase:scratch.name, isLocal}), refusal);
+    assert.deepEqual(commands, ['npx wrangler d1 list --json']);
+    assert.equal(queries.length, 1);
+    assert.match(queries[0], /^SELECT name FROM sqlite_master/);
+    assert.equal(files.size, 3, 'temporary configuration removed');
+  }
 });
 
 test('SQL argv query: remote import statistics cannot substitute for SELECT rows', () => {

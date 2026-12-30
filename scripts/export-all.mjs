@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // On-demand database export script (Slice 10a, Requirement 3)
-// Discovers every table from sqlite_master and dumps to local directory as JSON + manifest.json.
+// Discovers shared backup tables from sqlite_master and dumps to local directory as JSON + manifest.json.
 // No HTTP routes. Can be invoked directly or via Wrangler.
 
 import { readdirSync, mkdirSync, writeFileSync, unlinkSync, existsSync, lstatSync } from 'node:fs';
@@ -8,6 +8,15 @@ import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import os from 'node:os';
+import {privateTable, sharedCatalogSql} from '../workers/backup/src/shared-backup-scope.mjs';
+
+const exportCatalog = `SELECT name FROM sqlite_master
+  WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'
+    AND ${sharedCatalogSql()} ORDER BY name`;
+
+function sharedNames(rows) {
+  return rows.map(row => row.name).filter(name => !privateTable(name));
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -81,22 +90,22 @@ export async function exportDatabase({
 
   mkdirSync(targetDir, { recursive: true });
 
+  // Never complete a new export alongside files left by a pre-fix attempt.
+  if (readdirSync(targetDir).some(privateTable)) {
+    throw new Error('Refusal: protected data may exist in the export destination');
+  }
   const latestMigration = resolveLatestMigration(schemaDir);
 
   // If a direct db instance (or D1 mock) is passed
   if (db) {
     let masterRes;
     if (typeof db.prepare === 'function') {
-      masterRes = await db.prepare(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name"
-      ).all();
+      masterRes = await db.prepare(exportCatalog).all();
     } else {
-      masterRes = db.all(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name"
-      );
+      masterRes = db.all(exportCatalog);
     }
     const rawTables = masterRes.results || masterRes || [];
-    const tables = rawTables.map((r) => r.name);
+    const tables = sharedNames(rawTables);
 
     const tableCounts = {};
     let totalRows = 0;
@@ -177,10 +186,8 @@ export async function exportDatabase({
       return [];
     };
 
-    const tablesRes = queryCmd(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name"
-    );
-    const tables = tablesRes.map((r) => r.name);
+    const tablesRes = queryCmd(exportCatalog);
+    const tables = sharedNames(tablesRes);
 
     const tableCounts = {};
     let totalRows = 0;

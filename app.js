@@ -672,6 +672,7 @@ function checkPortalSession() {
         window.portalFunctionalOwner = result.data.profile?.id || null;
         window.portalSupportRefresh?.();
         window.portalRespiteRefresh?.();
+        window.portalWallRefresh?.(result.data.wall_session);
         loadWellness();
         if (typeof loadJourneyFeedback === 'function') loadJourneyFeedback();
         if (document.getElementById('portalSupportForm')) {
@@ -1042,6 +1043,7 @@ function resetPortalSupportViews() {
     window.portalFunctionalOwner = null;
     window.portalSupportInvalidate?.();
     window.portalRespiteInvalidate?.();
+    window.portalWallInvalidate?.();
   }
   if (typeof portalSupportMountedViews !== 'undefined') portalSupportMountedViews.forEach(function (view) { view.reset(); });
 }

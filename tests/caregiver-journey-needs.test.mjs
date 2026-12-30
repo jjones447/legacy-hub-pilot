@@ -53,7 +53,9 @@ function setup({ migrate = true } = {}) {
     INSERT INTO followup(id, caregiver_id, kind, detail, due, source) VALUES
       (11, 'cg1', 'support_request', 'Synthetic task detail', '2026-12-20', 'site_form'),
       (12, 'cg1', 'support_request', 'Synthetic portal task', NULL, 'portal_owner_support_request'),
-      (21, 'cg2', 'support_request', 'Another caregiver task', NULL, 'site_form');`);
+      (21, 'cg2', 'support_request', 'Another caregiver task', NULL, 'site_form');
+    -- Make the unscheduled task predate the fixed due date regardless of the test clock.
+    UPDATE followup SET created_at='2026-12-18 09:00:00' WHERE id=12;`);
   db = d1(raw);
   beforeBatch = null;
 }

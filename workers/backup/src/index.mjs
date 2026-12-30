@@ -1,6 +1,8 @@
 // Cloudflare Worker: Scheduled D1 database backup to private R2 bucket (Slice 10a)
-// Nightly cron dumps all discovered tables to legacy-hub/YYYY-MM-DD/<table>.json + manifest.json
+// Nightly cron dumps shared tables to legacy-hub/YYYY-MM-DD/<table>.json + manifest.json
 // Prunes backups older than 30 days. No public HTTP routes.
+
+import {privateTable, sharedCatalogSql} from './shared-backup-scope.mjs';
 
 export async function pruneOldBackups(bucket, now = new Date(), retentionDays = 30) {
   const cutoffTime = now.getTime() - retentionDays * 24 * 60 * 60 * 1000;
@@ -39,13 +41,13 @@ export const BAKED_IN_LATEST_MIGRATION = "0012_wellness_checkin.sql";
 // One read-only D1 transaction captures every table before any R2 write.
 // These conservative source limits refuse rather than emit a partial snapshot.
 export const SNAPSHOT_LIMITS = Object.freeze({ tables: 32, rowsPerTable: 4096, bytes: 8 * 1024 * 1024 });
-const CATALOG_SQL = "SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name LIMIT 33";
+const CATALOG_SQL = `SELECT name, sql FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND ${sharedCatalogSql()} ORDER BY name LIMIT 33`;
 function resultRows(result) {
   if (result?.success !== true || !Array.isArray(result.results)) throw new Error("Refusal: incomplete D1 snapshot result");
   return result.results;
 }
 function catalogRows(result) {
-  const rows = resultRows(result);
+  const rows = resultRows(result).filter(row => !privateTable(row?.name));
   if (rows.length > SNAPSHOT_LIMITS.tables) throw new Error("Refusal: D1 snapshot table limit exceeded");
   const names = new Set();
   return rows.map(row => {

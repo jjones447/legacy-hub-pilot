@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { execSync, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import os from 'node:os';
+import { privateTable } from '../workers/backup/src/shared-backup-scope.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -456,6 +457,20 @@ export function verifyBackupIntegrity(manifest, payloads, { requireIntegrity = f
   return { verified: true, tableCount: names.length, basis: 'sha256-matches-supplied-manifest' };
 }
 
+// A shared snapshot cannot replace a private journal or its login records.
+// Refuse the entire operation before dropping even an unrelated table. A
+// partial restore could invalidate owner references or revive old sessions.
+function sharedDropOrder(rows) {
+  if (!Array.isArray(rows) || rows.some(row => typeof row?.name !== 'string'
+      || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(row.name))) {
+    throw new Error('REFUSAL: Unverified restore target catalog.');
+  }
+  if (rows.some(row => privateTable(row.name))) {
+    throw new Error('REFUSAL: Protected tables exist. Use an isolated shared restore target.');
+  }
+  return sortTablesForDelete(rows.map(row => row.name));
+}
+
 export async function restoreDatabase({
   dumpDir,
   targetDatabase,
@@ -508,6 +523,9 @@ export async function restoreDatabase({
   }
   const identifierPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
   const tableNames = Object.keys(manifest.tables);
+  if (tableNames.some(privateTable) || readdirSync(dumpPath).some(privateTable)) {
+    throw new Error('REFUSAL: Protected backup content requires separate recovery.');
+  }
   const tableRows = new Map();
   const tableBytes = new Map();
   // Validate and preload every declared file, including zero-count tables, before
@@ -563,30 +581,18 @@ export async function restoreDatabase({
   // If a direct db instance (or DatabaseSync) is passed
   if (db) {
     // 0. Drop existing tables if any
-    try {
-      let existingRes;
-      if (typeof db.prepare === 'function') {
-        const stmt = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name");
-        existingRes = typeof stmt.all === 'function' ? (await stmt.all()) : stmt.all();
-      } else {
-        existingRes = db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name");
-      }
-      const raw = existingRes.results || existingRes || [];
-      if (raw.length > 0) {
-        const dropOrder = sortTablesForDelete(raw.map((r) => r.name));
-        const dropSql = ['PRAGMA foreign_keys = OFF;'];
-        for (const t of dropOrder) {
-          dropSql.push(`DROP TABLE IF EXISTS "${t}";`);
-        }
-        dropSql.push('PRAGMA foreign_keys = ON;');
-        const fullDrop = dropSql.join('\n');
-        if (typeof db.exec === 'function') {
-          db.exec(fullDrop);
-        } else {
-          await db.prepare(fullDrop).run();
-        }
-      }
-    } catch (_) {}
+    const existingRes = typeof db.prepare === 'function'
+      ? await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name").all()
+      : await db.all("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name");
+    const dropOrder = sharedDropOrder(Array.isArray(existingRes) ? existingRes
+      : existingRes?.success === true ? existingRes.results : null);
+    if (dropOrder.length) {
+      const fullDrop = ['PRAGMA foreign_keys = OFF;',
+        ...dropOrder.map(t => `DROP TABLE IF EXISTS "${t}";`),
+        'PRAGMA foreign_keys = ON;'].join('\n');
+      if (typeof db.exec === 'function') db.exec(fullDrop);
+      else await db.prepare(fullDrop).run();
+    }
 
     // a) Apply schema in order statement-by-statement
     for (const sf of schemaFiles) {
@@ -733,7 +739,7 @@ export async function restoreDatabase({
       }
     };
 
-    const queryCmd = (sql, { requireRows = false } = {}) => {
+    const queryCmd = (sql, { requireRows = false, catalog = false } = {}) => {
       // Remote --file returns import statistics, not SELECT rows. Preserve the
       // --command query API without passing SQL through a shell or .cmd wrapper.
       const args = [wranglerEntry, 'd1', 'execute', targetDatabase,
@@ -746,6 +752,7 @@ export async function restoreDatabase({
       const parsed = JSON.parse(out);
       if (requireRows && (!Array.isArray(parsed) || parsed.length !== 1
           || parsed[0]?.success !== true || !Array.isArray(parsed[0].results))) {
+        if (catalog) throw new Error('REFUSAL: Unverified restore target catalog.');
         throw new Error('Audit integrity mismatch: successful query rows unavailable.');
       }
       if (Array.isArray(parsed) && parsed.length > 0 && parsed[0].results) {
@@ -755,19 +762,18 @@ export async function restoreDatabase({
     };
 
     // 0. Drop existing tables if any, in reverse dependency order, to ensure clean schema recreation
-    try {
-      const existingTables = queryCmd(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name"
-      );
-      if (existingTables && existingTables.length > 0) {
-        const dropOrder = sortTablesForDelete(existingTables.map((r) => r.name));
-        executeCmd('PRAGMA foreign_keys = OFF;');
-        for (const t of dropOrder) {
-          executeCmd(`DROP TABLE IF EXISTS "${t}";`);
-        }
-        executeCmd('PRAGMA foreign_keys = ON;');
+    const existingTables = queryCmd(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name",
+      { requireRows: true, catalog: true }
+    );
+    const dropOrder = sharedDropOrder(existingTables);
+    if (dropOrder.length) {
+      executeCmd('PRAGMA foreign_keys = OFF;');
+      for (const t of dropOrder) {
+        executeCmd(`DROP TABLE IF EXISTS "${t}";`);
       }
-    } catch (_) {}
+      executeCmd('PRAGMA foreign_keys = ON;');
+    }
 
     // 1. Recreate schema from schema/*.sql in order, statement by statement
     console.log(`[restore] Recreating schema on '${targetDatabase}' (${schemaFiles.length} files) statement-by-statement...`);

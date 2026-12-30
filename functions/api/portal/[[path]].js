@@ -1,3 +1,5 @@
+import {getHmacSha256, sha256} from '../../_lib/portal-session-signing.mjs';
+import {registerWallLogin, revokeWallLogin, wallPreviewEnabled, wallScope} from '../../_lib/community-wall-session.mjs';
 import {isRespitePath, respiteRequest} from '../../_lib/respite-http.mjs';
 import { getRespiteQaActor, isRespiteQaRequest, isRespiteQaStaffServiceActor, readRespiteQaQualification, RESPITE_QA_SESSION_PATH,
   respiteQaPortalPath } from '../../_lib/respite-qa-qualification.mjs';
@@ -18,33 +20,6 @@ import { PROFILE_SECTIONS } from '../../_lib/caregiver-profile-fields.js';
 import { createOwnerSupportRequest, readOwnerSupportRequests } from '../../_lib/portal-support-request-store.mjs';
 import { supportRequestBoundary, readSupportRequestBody, supportRequestStatus } from '../../_lib/portal-support-request-http.mjs';
 import * as journeyFeedback from '../../_lib/journey-feedback.mjs';
-
-async function getHmacSha256(message, secret) {
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(secret),
-    { name: "HMAC", hash: { name: "SHA-256" } },
-    false,
-    ["sign", "verify"]
-  );
-  const signature = await crypto.subtle.sign(
-    "HMAC",
-    key,
-    enc.encode(message)
-  );
-  return Array.from(new Uint8Array(signature))
-    .map(b => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function sha256(text) {
-  const enc = new TextEncoder();
-  const hashBuffer = await crypto.subtle.digest("SHA-256", enc.encode(text));
-  return Array.from(new Uint8Array(hashBuffer))
-    .map(b => b.toString(16).padStart(2, "0"))
-    .join("");
-}
 
 function randomToken() {
   const bytes = new Uint8Array(32);
@@ -92,7 +67,7 @@ function previewUnavailable() {
 
 // Match login/me's existing lifecycle contract, without fetching profile fields.
 // This is a current-request check, not a revocation table or a transaction across
-// subsequent history reads/writes. Binding failures propagate to the generic 500.
+// subsequent history reads/writes. Binding failures return a generic 500.
 async function hasNonarchivedCaregiver(db, caregiverId) {
   if (typeof caregiverId !== 'string' || !caregiverId || caregiverId.length > 256) return false;
   const caregiver = await db
@@ -249,7 +224,7 @@ function portalSessionMessage(payload, qaActor) {
   return qaActor ? JSON.stringify([payload, ...qaActor.binding]) : `session:${payload}`;
 }
 
-async function verifiedPortalSession(request, env, data) {
+export async function verifiedPortalSession(request, env, data) {
   const value = portalSessionValue(request.headers.get('Cookie'));
   const secret = env.PORTAL_TOKEN_SECRET;
   if (!value || !secret) return null;
@@ -336,17 +311,18 @@ async function redeemToken(token, env, secret, request) {
   await env.LEGACY_DB
     .prepare(`INSERT INTO audit_log (actor, action, entity, entity_id) VALUES (?, 'portal.login_success', 'caregiver', ?)`)
     .bind(caregiverId, caregiverId).run();
-  return issuePortalSession(request, secret, caregiverId, Date.now() + 7200 * 1000);
+  return issuePortalSession(request, env, caregiverId, Date.now() + 7200 * 1000);
 }
 
-async function issuePortalSession(request, secret, caregiverId, expiresAtMs, qaActor = null) {
+async function issuePortalSession(request, env, caregiverId, expiresAtMs, qaActor = null) {
   const qa = !!qaActor;
   const maxAge = qa ? Math.floor((expiresAtMs - Date.now()) / 1000) : 7200;
   if (maxAge < 1) return json({ ok: false, error: 'forbidden' }, 403);
   const prefix = qa ? CUSTOMER_TEST_QA_SESSION_PREFIX + ':' : '';
   const payload = `${prefix}${caregiverId}:${expiresAtMs}`;
-  const signature = await getHmacSha256(portalSessionMessage(payload, qaActor), secret);
+  const signature = await getHmacSha256(portalSessionMessage(payload, qaActor), env.PORTAL_TOKEN_SECRET);
   const cookie = encodeURIComponent(`${payload}:${signature}`);
+  if (!qa) await registerWallLogin(request, env, caregiverId, expiresAtMs, `${payload}:${signature}`);
   const sameSite = qa ? 'Strict' : 'Lax';
   const response = new Response(null, { status: 302, headers: { 'Cache-Control': 'no-store', Location: '/portal.html' } });
   return setPortalSession(response, request, `portal_session=${cookie}; HttpOnly; Secure; SameSite=${sameSite}; Path=/; Max-Age=${maxAge}`);
@@ -359,7 +335,7 @@ async function issueCustomerTestQaSession(request, env, data) {
     return json({ ok: false, error: 'forbidden' }, 403);
   }
   const expiresAtMs = Math.min(actor.expiresAtMs, Date.now() + 15 * 60 * 1000);
-  return issuePortalSession(request, env.PORTAL_TOKEN_SECRET, actor.caregiverId, expiresAtMs, actor);
+  return issuePortalSession(request, env, actor.caregiverId, expiresAtMs, actor);
 }
 
 function savedResourcesEnabled(env, url) {
@@ -555,12 +531,18 @@ export async function onRequestGet({ request, env, data }) {
         .all();
 
       const qaSamples = matchesProductionSampleCaregiver(env, profile.id, profile.email);
+      // Pin the first Wall read to the very same portal login as this dashboard.
+      // Eligibility, session revocation and membership are checked on every Wall call.
+      const wallProof = wallPreviewEnabled(request, env) && !isRespiteQaRequest(url, env)
+        && env.ALLOW_DEV_CONSOLE !== '1' && profile.sanctuary_member === 1
+        ? await supportSessionProof(request, 'owner', caregiverId, wallScope) : null;
 
       return json({
         ok: true,
         profile,
         grants,
         events,
+        ...(wallProof ? {wall_session: wallProof} : {}),
         ...(qaSamples ? { qa_samples: true } : {})
       });
     }
@@ -617,9 +599,9 @@ export async function onRequestPost({ request, env, data }) {
       const refused = await respiteQaBoundary(request, env, data, url);
       if (refused) return refused;
     } else if (previewPortalDisabled(env, request)) {
-      // Allow local cookie clearing without resolving the old preview identity,
-      // consulting the database or relying on a configured signing secret.
+      // Clear locally except for a potential Customer-Test Wall session.
       if (action === 'logout') {
+        await revokeWallLogin(request, env);
         return setPortalSession(json({ ok: true }), request, CLEARED_SESSION_COOKIE);
       }
       return previewUnavailable();
@@ -860,6 +842,7 @@ export async function onRequestPost({ request, env, data }) {
     }
 
     if (action === 'logout') {
+      await revokeWallLogin(request, env);
       const caregiverId = await parseSessionCookie(request, env, data);
       
       // Audit log portal.logout

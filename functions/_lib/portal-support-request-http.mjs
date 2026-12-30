@@ -11,7 +11,9 @@ export function supportRequestBoundary(request, env) {
   }
   return null;
 }
-export async function readSupportRequestBody(request, maxBytes = 8192) {
+// Optional JSON reviver for callers that also validate the original token.
+// Ordinary Support, newsletter and respite callers keep the default decoder.
+export async function readSupportRequestBody(request, maxBytes = 8192, reviver) {
   const reader = request.body?.getReader();
   if (!reader) return null;
   const chunks=[]; let size=0;
@@ -24,7 +26,7 @@ export async function readSupportRequestBody(request, maxBytes = 8192) {
     }
     const bytes=new Uint8Array(size);let offset=0;
     for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
-    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
+    return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes), reviver);
   } catch {return null;} finally {reader.releaseLock();}
 }
 export function supportRequestStatus(result) {
