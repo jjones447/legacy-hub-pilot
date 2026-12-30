@@ -111,6 +111,13 @@ Before migration or grants, verify that the existing protected launcher can
 pass all four smoke routes. Human Access admission alone is insufficient.
 A sign-in page, redirect to Access or unavailable service identity stops the run.
 
+A homepage 503 after Access admits the request is a failed check. Verify the
+serving database has a published `ps_home.journey` with a nonempty paragraph
+and the page renders both approved paragraphs. Never run the bulk page seed
+to repair one section. If a separate authorized repair changes the database,
+verify the four routes again and start with a fresh export and baseline.
+The homepage content and the Staff caregiver record are separate checks.
+
 1. Use `preview_strategy: "locked-solo"` and `restore_mail: false` for
    **baseline**, **solo** and any **rollback**. Mail stays present throughout.
    Never retrieve, remove or replace it. Verify the export and Wall-off
@@ -229,8 +236,10 @@ All acknowledgements and lock checks below must return the boolean `True`.
    Pin the verified Wall receipt hash as `rehearsal_digest` and its deployment
    as `previous`. Each inspection must independently attest the two-member
    check for that deployment in `rehearsal_passed_for`. From the Staff button
-   verify Profile save and reload, Respite eligibility and dates, Journey,
-   Saved Resources and Wall on the installed revision before reporting success.
+   verify Profile save and reload, Respite eligibility and dates, Saved
+   Resources and Wall on the installed revision. In Staff, open the new test
+   caregiver's record and verify **Support needs and next steps** loads without
+   errors, including **Next steps** and **Support timeline**.
    Account pairing alone does not grant Respite eligibility.
 4. **Rollback from either phase** — Disable both switches, restore the original
    pairing and mail binding, and invalidate Wall sessions. Run `rollback` with

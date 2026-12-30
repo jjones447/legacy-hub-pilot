@@ -288,16 +288,27 @@ node scripts/wall-practice.mjs disposable-seed
    key needs reconciliation. Never backdate, replace or reset posts.
 3. After installation use **Open Test Caregiver Portal** and **Continue**.
    Check desktop and phone, Profile save and reload, future Respite date,
-   Journey, Saved Resources, owner controls, Central Time, logout and absence
-   of a second sign-in. Use the labeled samples once across the two layouts.
+   Saved Resources, owner controls, Central Time, logout and absence of a
+   second sign-in. Clear the optional Profile answer and save again. Do not
+   submit a Respite request. In **Staff**, open the new test caregiver's record.
+   Verify **Support needs and next steps** loads without an error and shows
+   **Next steps** and **Support timeline**. The heading alone can appear on
+   an error. A new caregiver without a recorded service has no **How did it go?**
+   card to check. Use the labeled samples once across the two layouts.
    **Hide for me** creates no report. Use **Report and hide** on separate
    samples for **Other** and **Crisis concern**. Confirm two distinct items
    with correct reasons and no reporter details in **Community wall reports**.
-   Resolve one and verify the other remains. Crisis proves queueing only.
-4. Resolve the remaining report. Verify Staff hide, restore and confirmed
-   removal on reported and unreported samples. Clean up only identified test
-   material. Require 1/3/3 again, both non-owner controls on each reserved
-   post, three removed disposable posts, zero visible disposable posts and
+   Use **Hide post**, **Review hidden post** and **Restore post** on the
+   Other sample. Choose **Dismiss report** and confirm. Verify Crisis concern
+   remains. Crisis proves queueing only.
+4. **Dismiss the Crisis concern report before removing its post.** Confirm
+   zero open sample reports. Removing first hides the report from Staff but
+   leaves it undismissed in the count. Under **Review wall posts**, find
+   each of the three **Walkthrough only** samples, including the unreported
+   **Hide for me** sample. Select **Remove post**, choose a reason, then
+   **Confirm remove post**. Reopen **Review wall posts** as needed.
+   Never remove a **Practice post**. Require 1/3/3 again, both non-owner
+   controls on each reserved post, three removed disposable posts, zero visible disposable posts and
    zero open sample reports. Verify prior records and approved access remain.
    Report only counts. Repeating a destructive action needs fresh approved
    samples. Re-running the seed cannot undo a hide, report or removal.
