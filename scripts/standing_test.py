@@ -1,34 +1,23 @@
 """In-place Customer-Test mode for governed_deploy.py (Legacy #174, Pilot #395).
 
-Only the trusted Deploy Hands launcher invokes main(custodian=...). Its authorize()
-validates the original operator decision and independent review of the sealed
-release, returning non-secret scope. inspect() reads fresh, complete, redacted
-provider state. deployments covers all preview deployments, including old hashes.
-fixture_access is the observed ability to use Wall fixtures on each deployment,
-not an inference from alias removal. The active URL needs a separate check of
-its other hosts. Production is compared by the launcher's opaque fingerprint.
-Before baseline, the custodian verifies the export and fingerprints the existing
-rows. Baseline verifies the existing Wall-off deployment without uploading.
-Between baseline and Wall the custodian applies the reviewed additive SQL
-and two fixtures separately. This tool never writes to D1, even on rollback.
-upload(argv, cwd, deployment_digest=...) must apply the exact inspected
-Customer-Test configuration under the launcher's lock. Refuse a generic upload
-that would inherit shared preview defaults. Return the new deployment UUID.
-No arbitrary runner import, credential, account or branch comes from CLI input.
-
-For offline review use standing-test OP BUNDLE NEW_RECEIPT --plan SNAPSHOT
-[--baseline VERIFIED_RECEIPT] [--rehearsal WALL_RECEIPT]. SNAPSHOT contains scope and state as exercised by
-the contract fixtures. This path has no launcher, Access input or network calls.
-A plan or an interrupted operation can never serve as the rollback receipt.
+Only the protected launcher may invoke main(custodian=...). Its authorize()
+checks original approval and review. inspect() reports fresh redacted evidence,
+including all retained deployments, aliases and observed fixture access.
+See docs/operations/governed-deploy.md for the protected adapter contract.
+This command never writes D1. Baseline verifies the existing Wall-off copy.
+Offline --plan reads a snapshot and cannot produce a verified receipt.
 """
 from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import tempfile
 
+upload_with_restore = runpy.run_path(str(Path(__file__).with_name("standing_preview.py")))["upload_with_restore"]
+VERSION = 5
 BRANCH = "customer-test"
 # The incumbent is the recovery point. Restore its sealed bytes on the same
 # branch and preview D1, never the old deployment's environment or database.
@@ -55,6 +44,7 @@ TRIAL_TABLES = ("respite_request", "respite_participant", "caregiver_need", "car
 
 def validate_scope(g, s, op):
     g.require(op in ("baseline", "wall", "restore", "rollback") and s["operation"] == op
+              and s["preview_strategy"] == "locked-restore"
               and s["target"] == TARGET and s["project"] == g.STANDING_TEST_PROJECT
               and s["branch"] == BRANCH and s["environment"] == "preview",
               "Expected approved standing TEST scope")
@@ -91,7 +81,7 @@ def validate_scope(g, s, op):
 
 def identity(s):
     keys = ("account", "project_id", "project", "database", "origin", "branch",
-            "environment", "backup_digest", "production_digest", "preview_digest", "restore_mail")
+            "environment", "backup_digest", "production_digest", "preview_digest", "preview_strategy", "restore_mail")
     return {k: s[k] for k in keys}
 
 
@@ -127,7 +117,7 @@ def check_rehearsal(g, args, s):
     g.require(args.rehearsal is not None, "Verified Wall receipt required")
     raw = args.rehearsal.read_bytes()
     r = json.loads(raw)
-    g.require(g.object_hash(raw) == s["rehearsal_digest"] and r["standing_test_version"] == 4
+    g.require(g.object_hash(raw) == s["rehearsal_digest"] and r["standing_test_version"] == VERSION
               and identity(r) == identity(s) and r["target"] == TARGET and "run_id" not in r
               and r["operation"] == "wall" and r["status"] == "verified" and r["wall"] is True
               and r["previous"] == r["rollback"] == ROLLBACK_ID and r["deployment"] == s["previous"]
@@ -171,7 +161,7 @@ def check_database(g, db, s, baseline):
                   "Expected backup, verified baseline, additive Wall schema and two fictional members")
 
 
-def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False):
+def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False, temporary=False):
     """Check the exact serving alias, production boundary and retained previews."""
     p = state["project"]
     g.require(state["complete"] is True and state["access_enforced"] is True
@@ -183,13 +173,21 @@ def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False):
     configs = p["deployment_configs"]
     defaults = configs["preview"]
     g.require(configs["production"]["d1_databases"]["LEGACY_DB"]["id"] == PRODUCTION_DB
-              and state["production_digest"] == s["production_digest"]
-              and defaults["d1_databases"] == {"LEGACY_DB": {"id": SHARED_DB}}
-              and g.object_hash(g.stable_json(defaults)) == s["preview_digest"],
-              "Production or shared preview configuration changed")
+              and state["production_digest"] == s["production_digest"], "Production configuration changed")
+    if temporary:
+        g.require(g.object_hash(g.stable_json(defaults)) == s["upload_digest"],
+                  "Temporary preview differs from approved upload")
+    else:
+        g.require(defaults["d1_databases"] == {"LEGACY_DB": {"id": SHARED_DB}}
+                  and defaults["env_vars"]["EMAIL_API_KEY"] == {"type": "secret_text"}
+                  and g.object_hash(g.stable_json(defaults)) == s["preview_digest"],
+                  "Shared preview configuration changed")
     op = s["operation"]
     target_mode = "baseline" if op == "rollback" else op
-    g.require(state["scoped_upload_ready"] is True, "Cannot preserve shared preview defaults")
+    g.require(state["locked_preview_ready"] is True, "Locked preview recovery unavailable")
+    if op in ("wall", "restore"):
+        g.require(state["database"]["wall_primary_staff_respite_enabled"] is True,
+                  "Staff Respite eligibility missing for primary Wall member")
     g.require(state["mail_restore_ready"] is True and state["vaultwarden_item_authorized"] is True,
               "Approved Vaultwarden recovery source not retrievable")
     if op == "restore":
@@ -227,7 +225,17 @@ def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False):
         # Unrelated historical builds can have different configurations. Verify
         # the active installation and the retained rollback copy in full.
         meta = row["deployment_trigger"]["metadata"]
-        records[uid] = (meta["commit_hash"], meta["branch"])
+        g.require(isinstance(meta["branch"], str) and isinstance(meta["commit_hash"], str)
+                  and isinstance(row["d1_databases"], dict) and isinstance(row["env_vars"], dict)
+                  and len(set(row["aliases"])) == len(row["aliases"]), "Incomplete preview pin")
+        # Compare all stable sibling settings and aliases, even at the same SHA.
+        # Only the former target may relinquish the alias and fixture access.
+        pin = dict(row, aliases=sorted(row["aliases"]))
+        if uid == s["previous"] and not after:
+            g.require(s["origin"] in pin["aliases"], "Customer-Test alias changed")
+            pin["aliases"].remove(s["origin"])
+            pin["fixture_access"] = False
+        records[uid] = g.object_hash(g.stable_json(pin))
         if uid == expected or (baseline and uid == baseline["deployment"]):
             sha = g.matched(g.SHA, meta["commit_hash"], "installed SHA")
             g.confirmed_deployment(row, sha, BRANCH, "preview", PREVIEW_DB)
@@ -270,7 +278,7 @@ def baseline_copy(g, args, s):
     g.require(args.baseline is not None, "Verified rollback receipt required")
     raw = args.baseline.read_bytes()
     b = json.loads(raw)
-    g.require(g.object_hash(raw) == s["baseline_digest"] and b["standing_test_version"] == 4
+    g.require(g.object_hash(raw) == s["baseline_digest"] and b["standing_test_version"] == VERSION
               and b["target"] == TARGET and b["operation"] == "baseline" and b["status"] == "verified"
               and b["wall"] is False and b["previous"] == b["deployment"] == ROLLBACK_ID
               and b["sha"] == ROLLBACK_SHA and b["rollback"] == ROLLBACK_ID and "run_id" not in b
@@ -320,7 +328,7 @@ def run(g, args, custodian):
         state = custodian.inspect()
     count_floor = {}
     prior = inspect_state(g, state, s, s["previous"], baseline, count_floor)
-    receipt = dict(identity(s), standing_test_version=4, target=TARGET, operation=args.operation,
+    receipt = dict(identity(s), standing_test_version=VERSION, target=TARGET, operation=args.operation,
                    artifact=s["artifact"], sha=s["sha"], previous=s["previous"],
                    rollback=ROLLBACK_ID, upload_digest=s["upload_digest"],
                    baseline_digest=s["baseline_digest"], rehearsal_digest=s.get("rehearsal_digest"),
@@ -356,31 +364,32 @@ def run(g, args, custodian):
             staged = Path(tmp)
             shutil.copytree(args.artifact / "assets", staged / "assets", symlinks=True)
             shutil.copyfile(args.artifact / "release.json", staged / "release.json")
-            bundle(g, staged, s)
-            latest = inspect_state(g, custodian.inspect(), s, s["previous"], baseline, count_floor)
-            g.require(latest == prior and custodian.authorize() == s, "Preflight or approval changed")
-            validate_scope(g, s, args.operation)
-            launcher_scope(g, s)
-            baseline_copy(g, args, s)
-            uid = custodian.upload(["pages", "deploy", "assets", "--project-name", s["project"],
-                                    "--branch", BRANCH, "--commit-hash", s["sha"],
-                                    "--commit-dirty=false", "--no-bundle"], tmp,
-                                   deployment_digest=s["upload_digest"])
-        g.matched(g.UUID, uid, "new TEST deployment")
-        g.require(uid not in prior, "Reconcile existing deployment before retry")
-        receipt.update(deployment=uid, status="uploaded")
-        record()
 
-        def verify():
-            rows = inspect_state(g, custodian.inspect(), s, uid, baseline, count_floor, after=True)
-            launcher_scope(g, s)
-            g.require(custodian.authorize() == s, "Approval changed during verification")
-            g.require({k: v for k, v in rows.items() if k != uid} == prior, "Deployment history changed")
-            validate_scope(g, s, args.operation)
-            baseline_copy(g, args, s)
+            def preflight(*, temporary):
+                if not temporary:
+                    bundle(g, staged, s)
+                latest = inspect_state(g, custodian.inspect(), s, s["previous"], baseline, count_floor,
+                                       temporary=temporary)
+                g.require(latest == prior and custodian.authorize() == s, "Preflight or approval changed")
+                validate_scope(g, s, args.operation)
+                launcher_scope(g, s)
+                baseline_copy(g, args, s)
 
-        verify()
+            def verify(uid, restored):
+                g.matched(g.UUID, uid, "new TEST deployment")
+                g.require(uid not in prior, "Reconcile existing deployment before retry")
+                if receipt["status"] == "pending":
+                    receipt.update(deployment=uid, status="uploaded")
+                    record()
+                rows = inspect_state(g, restored, s, uid, baseline, count_floor, after=True)
+                launcher_scope(g, s)
+                g.require(custodian.authorize() == s, "Approval changed during verification")
+                g.require({k: v for k, v in rows.items() if k != uid} == prior, "Deployment history changed")
+                validate_scope(g, s, args.operation)
+                baseline_copy(g, args, s)
+
+            uid = upload_with_restore(g, custodian, s, tmp, preflight, verify)
         g.smoke(s["origin"], access=access)
-        verify()
+        verify(uid, custodian.inspect())
         receipt.update(status="verified", verified_at=datetime.now(timezone.utc).isoformat())
         record()

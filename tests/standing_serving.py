@@ -163,8 +163,8 @@ class ServingChecks:
             self.invoke()
         self.runner.upload.assert_not_called()
 
-    def test_requires_scoped_upload_before_baseline(self):
-        with patch.dict(self.state, scoped_upload_ready=False), self.assertRaises(SystemExit):
+    def test_requires_locked_preview_before_baseline(self):
+        with patch.dict(self.state, locked_preview_ready=False), self.assertRaises(SystemExit):
             self.invoke()
         self.runner.upload.assert_not_called()
 

@@ -72,6 +72,9 @@ class InPlaceChecks:
                 self.invoke()
         self.runner.upload.assert_not_called()
         old["fixture_access"] = False
+        with self.assertRaises(SystemExit):
+            self.invoke()
+        old.update(d1_databases={}, env_vars={})
         self.assertEqual(self.invoke()["status"], "verified")
 
     def test_preview_only_flags_production_unchanged(self):
