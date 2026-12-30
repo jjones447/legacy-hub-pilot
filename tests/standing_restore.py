@@ -6,25 +6,11 @@ import governed_deploy as gate
 import standing_test as trial
 
 
-def mail(config):
-    config["env_vars"].update(EMAIL_API_KEY={"type": "secret_text"},
-                              PORTAL_PREVIEW_MAIL_ENABLED={"value": "true"},
-                              PORTAL_TEST_INBOX_ENABLED={"value": "1"})
-    config["mail_matches_vault"] = True
-
-
 class RestoreChecks:
     def prepare(self, op):
         self.use(op)
-        self.scope["restore_mail"] = True
-        self.state["mail_restore_ready"] = True
-        self.defaults = self.state["project"]["deployment_configs"]["preview"]
-        if op != "wall":
-            mail(self.defaults)
-        if op == "baseline":
-            mail(self.state["deployments"][0])
+        self.target = self.state["upload_config"]
         if op == "restore":
-            self.defaults["env_vars"][trial.WALL] = {"value": "1"}
             self.proof = self.root / "wall.json"
             self.scope["rehearsal_digest"] = gate.object_hash(self.proof.read_bytes())
             self.state["rehearsal_passed_for"] = self.previous
@@ -56,8 +42,8 @@ class RestoreChecks:
         self.prepare("baseline")
         for target, key, value in ((self.scope, "restore_mail", False), (self.scope, "restore_mail", 1),
                                    (self.state, "mail_restore_ready", False),
-                                   (self.defaults, "mail_matches_vault", None),
-                                   (self.state["deployments"][0], "mail_matches_vault", False)):
+                                   (self.state, "vaultwarden_item_authorized", None),
+                                   (self.state["deployments"][0]["env_vars"], "EMAIL_API_KEY", None)):
             with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(SystemExit):
                 self.invoke()
         self.runner.upload.assert_not_called()
@@ -66,7 +52,7 @@ class RestoreChecks:
         self.prepare("baseline")
         self.invoke()
         self.prepare("wall")
-        mail(self.defaults)
+        self.target["env_vars"]["EMAIL_API_KEY"] = {"type": "secret_text"}
         with self.assertRaises(SystemExit):
             self.invoke()
         self.runner.upload.assert_not_called()
@@ -88,7 +74,7 @@ class RestoreChecks:
     def test_restore_refuses_config_or_approval_drift(self):
         self.installed()
         self.prepare("restore")
-        flags = self.defaults["env_vars"]
+        flags = self.target["env_vars"]
         for target, key, value in (
             (self.scope, "restore_mail", False), (self.scope, "rehearsal_digest", "1"*64),
             (self.state, "rehearsal_passed_for", trial.ROLLBACK_ID),
@@ -96,8 +82,8 @@ class RestoreChecks:
             (flags, trial.PRACTICE, {"value": "1"}), (flags, "EMAIL_API_KEY", {"type": "plain_text"}),
             (flags, "EMAIL_API_KEY", {"type": "secret_text", "value": None}),
             (flags, "PORTAL_PREVIEW_MAIL_ENABLED", {"value": "0"}),
-            (self.defaults, "mail_matches_vault", False),
-            (self.state["deployments"][0], "mail_matches_vault", False),
+            (self.state, "vaultwarden_item_authorized", False),
+            (self.state["deployments"][0]["env_vars"], "EMAIL_API_KEY", {}),
             (self.state["deployments"][-1]["env_vars"], "EMAIL_API_KEY", {"type": "secret_text"}),
         ):
             with self.subTest(key=key), patch.dict(target, {key: value}), self.assertRaises(SystemExit):
@@ -118,14 +104,14 @@ class RestoreChecks:
         self.prepare("restore")
         def drift(*args, **kwargs):
             if self.runner.upload.call_count == 2:
-                self.state["deployments"][-1]["mail_matches_vault"] = False
+                del self.state["deployments"][-1]["env_vars"]["EMAIL_API_KEY"]
         with self.assertRaises(SystemExit):
             self.invoke(smoke=drift)
         self.assertEqual(json.loads(self.receipt.read_bytes())["status"], "uploaded")
 
-    def test_default_mail_free_scope_cannot_be_upgraded(self):
-        self.invoke()
-        self.prepare("wall")
+    def test_mail_free_scope_cannot_substitute_for_incumbent(self):
+        self.scope["restore_mail"] = False
+        del self.state["deployments"][0]["env_vars"]["EMAIL_API_KEY"]
         with self.assertRaises(SystemExit):
             self.invoke()
         self.runner.upload.assert_not_called()
@@ -133,11 +119,11 @@ class RestoreChecks:
     def test_rollback_requires_baseline_mail_and_cleared_sessions(self):
         self.installed()
         self.prepare("rollback")
-        del self.defaults["env_vars"]["EMAIL_API_KEY"]
+        del self.target["env_vars"]["EMAIL_API_KEY"]
         with self.assertRaises(SystemExit):
             self.invoke()
         self.assertEqual(self.runner.upload.call_count, 1)
-        mail(self.defaults)
+        self.target["env_vars"]["EMAIL_API_KEY"] = {"type": "secret_text"}
         self.state["database"]["wall_sessions_clear"] = False
         with self.assertRaises(SystemExit):
             self.invoke()

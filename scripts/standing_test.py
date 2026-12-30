@@ -11,8 +11,9 @@ Before baseline, the custodian verifies the export and fingerprints the existing
 rows. Baseline verifies the existing Wall-off deployment without uploading.
 Between baseline and Wall the custodian applies the reviewed additive SQL
 and two fixtures separately. This tool never writes to D1, even on rollback.
-upload(argv, cwd) runs the pinned Pages CLI under that same scoped account and
-returns the resulting deployment UUID. The custodian serializes the operation.
+upload(argv, cwd, deployment_digest=...) must apply the exact inspected
+Customer-Test configuration under the launcher's lock. Refuse a generic upload
+that would inherit shared preview defaults. Return the new deployment UUID.
 No arbitrary runner import, credential, account or branch comes from CLI input.
 
 For offline review use standing-test OP BUNDLE NEW_RECEIPT --plan SNAPSHOT
@@ -34,12 +35,22 @@ BRANCH = "customer-test"
 ROLLBACK_ID = "5488f8fd-8f09-4d1a-abfd-0e9d484e5514"
 ROLLBACK_SHA = "ffe8c0327462ccaccb5d2bd4fc0fba9e2d78b223"
 WALL_SHA = "25e7d1c2ec9c02841ca38c2f81015ad34444230a"
-PREVIEW_DB = "42be536c-e354-44c7-b246-2dcac18d8ac6"
+PREVIEW_DB = "89aeb50d-e8c4-4d16-93fa-941bbc66eb79"
+SHARED_DB = "42be536c-e354-44c7-b246-2dcac18d8ac6"
 PRODUCTION_DB = "3c06c3cb-e1a6-426c-ad85-0b8c94616ed2"
 SCHEMA = Path(__file__).resolve().parents[1] / "schema/candidates/community_wall.sql"
 TARGET = "standing-test-only"
 WALL = "PORTAL_COMMUNITY_WALL_ENABLED"
 PRACTICE = "PORTAL_WALL_REHEARSAL_ENABLED"
+FEATURES = {
+    "ENVIRONMENT": "preview", "CAREGIVER_JOURNEY": "1", "PORTAL_PROFILE_ENABLED": "1",
+    "PORTAL_RESPITE_TEST_ENABLED": "1", "PORTAL_SAVED_RESOURCES_ENABLED": "1",
+    "PORTAL_SUPPORT_REQUEST_ENABLED": "0", "PORTAL_TEST_INBOX_ENABLED": "1",
+    "PORTAL_PREVIEW_MAIL_ENABLED": "true", "NEWSLETTER_PREVIEW_ALLOWLIST": "delivered@resend.dev",
+}
+TRIAL_TABLES = ("respite_request", "respite_participant", "caregiver_need", "caregiver_need_event",
+                "support_recommendation", "support_delivery", "support_feedback", "portal_support_request",
+                "caregiver_profile", "wellness_checkin")
 
 
 def validate_scope(g, s, op):
@@ -55,9 +66,14 @@ def validate_scope(g, s, op):
     g.matched(g.DIGEST, s["production_digest"], "unchanged production fingerprint")
     g.matched(g.UUID, s["previous"], "prior deployment")
     g.require(s["sha"] == (WALL_SHA if op in ("wall", "restore") else ROLLBACK_SHA), "Unapproved release SHA")
-    g.require(type(s.get("restore_mail", False)) is bool, "Invalid mail approval")
+    g.require(s["restore_mail"] is True, "Expected a mail-enabled incumbent and recovery plan")
+    g.matched(g.DIGEST, s["preview_digest"], "unchanged shared preview defaults")
+    if op != "baseline":
+        g.matched(g.DIGEST, s["upload_digest"], "scoped upload configuration")
+    else:
+        g.require(s["upload_digest"] is None, "Baseline cannot upload")
     if op == "restore":
-        g.require(s.get("restore_mail") is True and s["previous"] != ROLLBACK_ID,
+        g.require(s["previous"] != ROLLBACK_ID,
                   "Expected approved restoration after rehearsal")
         g.matched(g.DIGEST, s["rehearsal_digest"], "approved Wall receipt")
     else:
@@ -75,30 +91,33 @@ def validate_scope(g, s, op):
 
 def identity(s):
     keys = ("account", "project_id", "project", "database", "origin", "branch",
-            "environment", "backup_digest", "production_digest")
-    return {**{k: s[k] for k in keys}, "restore_mail": s.get("restore_mail", False)}
+            "environment", "backup_digest", "production_digest", "preview_digest", "restore_mail")
+    return {k: s[k] for k in keys}
 
 
 def check_flags(g, config, s):
-    """Match one complete mode. Only redacted secret metadata may be supplied."""
+    """Check a deployment or its proposed configuration, never project defaults."""
     env = config["env_vars"]
-    g.require(isinstance(env, dict) and env["ENVIRONMENT"]["value"] == "preview"
-              and config["d1_databases"] == {"LEGACY_DB": {"id": s["database"]}},
-              "TEST requires only the isolated binding")
+    g.require(config["d1_databases"] == {"LEGACY_DB": {"id": s["database"]}}
+              and config["compatibility_date"] == "2026-07-01",
+              "Wrong serving database or compatibility date")
+    g.require(all(env[k]["value"] == v for k, v in FEATURES.items())
+              and env["PORTAL_RESPITE_TEST_ORIGIN"]["value"] == s["origin"]
+              and env.get("ALLOW_DEV_CONSOLE", {}).get("value") != "1",
+              "Customer-Test feature settings changed")
     mail = "EMAIL_API_KEY" in env
     if mail:
-        g.require(s.get("restore_mail") is True and env["EMAIL_API_KEY"] == {"type": "secret_text"}
-                  and config["mail_matches_vault"] is True, "Unverified preview mail binding")
+        # Pages redacts secret_text. Presence and authorized custody are separate evidence.
+        g.require(env["EMAIL_API_KEY"] == {"type": "secret_text"}, "Expected redacted mail binding")
     flags = tuple(env.get(k, {"value": "0"})["value"] for k in (WALL, PRACTICE))
-    if mail or flags != ("0", "0"):
-        g.require(env["PORTAL_TEST_INBOX_ENABLED"]["value"] == "1"
-                  and env["PORTAL_PREVIEW_MAIL_ENABLED"]["value"] in ("1", "true")
-                  and env.get("ALLOW_DEV_CONSOLE", {}).get("value") != "1",
-                  "Missing test portal settings")
-    if flags == ("0", "0"):
-        return "baseline"
-    g.require(flags == ("1", "0" if mail else "1"), "Inconsistent rehearsal flags")
-    return "restore" if mail else "wall"
+    mode = {("0", "0", True): "baseline", ("1", "1", False): "wall",
+            ("1", "0", True): "restore"}.get((*flags, mail))
+    g.require(mode is not None, "Inconsistent Wall, rehearsal or mail settings")
+    g.require(config["protected_bindings_verified"] is True and config["respite_matches_inbox"] is True
+              and config["respite_role"] == config["inbox_role"] == (
+                  "original" if mode == "baseline" else "wall-primary"),
+              "Protected settings or approved Staff and Respite owner pairing not verified")
+    return mode
 
 
 def check_rehearsal(g, args, s):
@@ -121,7 +140,7 @@ def check_rehearsal(g, args, s):
 def check_database(g, db, s, baseline):
     """Compare only aggregate evidence. Never export data or print a row fingerprint."""
     proof = db["backup"]
-    g.require(db["uuid"] == PREVIEW_DB and db["name"] == "legacy-hub-db-staging"
+    g.require(db["uuid"] == PREVIEW_DB and db["name"] == "legacy-schedule-411-qualification-db"
               and proof["database"] == PREVIEW_DB and proof["verified"] is True
               and g.object_hash(g.stable_json(proof)) == s["backup_digest"],
               "Missing or unrelated verified preview export")
@@ -130,10 +149,14 @@ def check_database(g, db, s, baseline):
     n = proof["original_count"]
     exported = g.utc(proof["verified_at"])
     now = datetime.now(timezone.utc)
-    g.require(exported <= now and type(n) is int and n >= 21
+    g.require(exported <= now and type(n) is int and n == 1
+              and type(db["preserved_count"]) is int and type(db["total"]) is int
               and db["preserved_count"] == n and db["preserved_digest"] == proof["rows_digest"]
               and db["original_wall_eligible"] == 0 and db["other_fixture_access"] is False,
               "Prior rows changed or unexpected Wall access")
+    counts = db["table_counts"]
+    g.require(all(type(counts[k]) is int and counts[k] >= 0 for k in TRIAL_TABLES),
+              "Missing trial table or count")
     if baseline is None:
         g.require(db["migration"] is None and db["total"] == n and db["eligible_fixtures"] == 0,
                   "Expected the pre-migration state")
@@ -148,7 +171,7 @@ def check_database(g, db, s, baseline):
                   "Expected backup, verified baseline, additive Wall schema and two fictional members")
 
 
-def inspect_state(g, state, s, expected, baseline, *, after=False):
+def inspect_state(g, state, s, expected, baseline, count_floor, *, after=False):
     """Check the exact serving alias, production boundary and retained previews."""
     p = state["project"]
     g.require(state["complete"] is True and state["access_enforced"] is True
@@ -158,22 +181,33 @@ def inspect_state(g, state, s, expected, baseline, *, after=False):
               and s["origin"] == f"https://{BRANCH}.{p['subdomain']}",
               "Wrong project, incomplete inventory or unprotected preview")
     configs = p["deployment_configs"]
+    defaults = configs["preview"]
     g.require(configs["production"]["d1_databases"]["LEGACY_DB"]["id"] == PRODUCTION_DB
               and state["production_digest"] == s["production_digest"]
-              and configs["preview"]["compatibility_date"] == "2026-07-01",
-              "Production or preview configuration changed")
+              and defaults["d1_databases"] == {"LEGACY_DB": {"id": SHARED_DB}}
+              and g.object_hash(g.stable_json(defaults)) == s["preview_digest"],
+              "Production or shared preview configuration changed")
     op = s["operation"]
     target_mode = "baseline" if op == "rollback" else op
-    restore_mail = s.get("restore_mail", False)
-    if restore_mail:
-        g.require(state["mail_restore_ready"] is True, "Mail restoration not independently confirmed")
+    g.require(state["scoped_upload_ready"] is True, "Cannot preserve shared preview defaults")
+    g.require(state["mail_restore_ready"] is True and state["vaultwarden_item_authorized"] is True,
+              "Approved Vaultwarden recovery source not retrievable")
     if op == "restore":
         g.require(state["rehearsal_passed_for"] == s["previous"], "Two-member rehearsal not verified")
-    defaults = configs["preview"]
-    g.require(check_flags(g, defaults, s) == target_mode
-              and ("EMAIL_API_KEY" in defaults["env_vars"]) == (restore_mail and op != "wall"),
-              "Wrong Wall or mail mode in preview defaults")
+    if op != "baseline":
+        target = state["upload_config"]
+        g.require(check_flags(g, target, s) == target_mode
+                  and g.object_hash(g.stable_json(target)) == s["upload_digest"],
+                  "Wrong scoped upload configuration")
     check_database(g, state["database"], s, baseline)
+    # Snapshot scalars separately. The launcher may reuse its inventory object.
+    counts = {k: state["database"]["table_counts"][k] for k in TRIAL_TABLES}
+    g.require(all(counts[k] >= prior for k, prior in count_floor.items()),
+              "Trial table count decreased during release; reconcile before retrying")
+    count_floor.update(counts)
+    if op == "baseline" or (op == "wall" and not after):
+        g.require(all(n == 0 for n in counts.values()),
+                  "Reconcile new trial entries before switching")
     # The pinned pre-Wall build cannot revoke Wall sessions. The custodian
     # clears them separately before activation and confirms cleanup on restore.
     if (op in ("wall", "restore") and not after) or (op == "rollback" and after):
@@ -197,13 +231,13 @@ def inspect_state(g, state, s, expected, baseline, *, after=False):
         if uid == expected or (baseline and uid == baseline["deployment"]):
             sha = g.matched(g.SHA, meta["commit_hash"], "installed SHA")
             g.confirmed_deployment(row, sha, BRANCH, "preview", PREVIEW_DB)
-            g.require(row["compatibility_date"] == configs["preview"]["compatibility_date"],
-                      "Installed compatibility date differs")
             mode = check_flags(g, row, s)
             wall = mode != "baseline"
-            if not wall:
-                g.require(("EMAIL_API_KEY" in row["env_vars"]) == restore_mail, "Wrong Wall-off mail state")
             if uid == expected:
+                if after:
+                    installed = {k: row[k] for k in target}
+                    g.require(g.stable_json(installed) == g.stable_json(target),
+                              "Installed Customer-Test settings differ from the approved upload")
                 active = (sha, mode)
                 # A failed Wall availability check must not block recovery.
                 # Missing/ambiguous evidence and other reachable hosts still stop it.
@@ -284,10 +318,11 @@ def run(g, args, custodian):
     if not planning:
         launcher_scope(g, s)
         state = custodian.inspect()
-    prior = inspect_state(g, state, s, s["previous"], baseline)
+    count_floor = {}
+    prior = inspect_state(g, state, s, s["previous"], baseline, count_floor)
     receipt = dict(identity(s), standing_test_version=4, target=TARGET, operation=args.operation,
                    artifact=s["artifact"], sha=s["sha"], previous=s["previous"],
-                   rollback=ROLLBACK_ID,
+                   rollback=ROLLBACK_ID, upload_digest=s["upload_digest"],
                    baseline_digest=s["baseline_digest"], rehearsal_digest=s.get("rehearsal_digest"),
                    wall=args.operation in ("wall", "restore"), status="plan" if planning else "pending")
 
@@ -306,7 +341,7 @@ def run(g, args, custodian):
         if args.operation == "baseline":
             # Record the live incumbent only after a fresh post-smoke read.
             g.smoke(s["origin"], access=access)
-            current = inspect_state(g, custodian.inspect(), s, ROLLBACK_ID, None)
+            current = inspect_state(g, custodian.inspect(), s, ROLLBACK_ID, None, count_floor)
             g.require(current == prior and custodian.authorize() == s, "Preflight or approval changed")
             launcher_scope(g, s)
             validate_scope(g, s, args.operation)
@@ -322,21 +357,22 @@ def run(g, args, custodian):
             shutil.copytree(args.artifact / "assets", staged / "assets", symlinks=True)
             shutil.copyfile(args.artifact / "release.json", staged / "release.json")
             bundle(g, staged, s)
-            latest = inspect_state(g, custodian.inspect(), s, s["previous"], baseline)
+            latest = inspect_state(g, custodian.inspect(), s, s["previous"], baseline, count_floor)
             g.require(latest == prior and custodian.authorize() == s, "Preflight or approval changed")
             validate_scope(g, s, args.operation)
             launcher_scope(g, s)
             baseline_copy(g, args, s)
             uid = custodian.upload(["pages", "deploy", "assets", "--project-name", s["project"],
                                     "--branch", BRANCH, "--commit-hash", s["sha"],
-                                    "--commit-dirty=false", "--no-bundle"], tmp)
+                                    "--commit-dirty=false", "--no-bundle"], tmp,
+                                   deployment_digest=s["upload_digest"])
         g.matched(g.UUID, uid, "new TEST deployment")
         g.require(uid not in prior, "Reconcile existing deployment before retry")
         receipt.update(deployment=uid, status="uploaded")
         record()
 
         def verify():
-            rows = inspect_state(g, custodian.inspect(), s, uid, baseline, after=True)
+            rows = inspect_state(g, custodian.inspect(), s, uid, baseline, count_floor, after=True)
             launcher_scope(g, s)
             g.require(custodian.authorize() == s, "Approval changed during verification")
             g.require({k: v for k, v in rows.items() if k != uid} == prior, "Deployment history changed")
