@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import governed_deploy as gate
 import standing_test as trial
+from standing_window import WindowChecks
 from standing_in_place import InPlaceChecks
 from standing_restore import RestoreChecks
 from standing_serving import DB, TABLES, ServingChecks, config, digest, shared
@@ -49,11 +50,11 @@ def inventory():
             "database": {"uuid": DB, "name": "legacy-schedule-411-qualification-db", "backup": backup,
                          "table_counts": dict.fromkeys(TABLES, 0), "preserved_count": 1, "preserved_digest": "e"*64, "original_wall_eligible": 0,
                          "total": 1, "eligible_fixtures": 0, "migration": None, "other_fixture_access": False},
-            "complete": True, "scoped_upload_ready": True, "access_enforced": True, "account": "a"*32,
+            "complete": True, "locked_preview_ready": True, "access_enforced": True, "account": "a"*32,
             "deployments": [deployment(START, trial.ROLLBACK_SHA, False)]}
 
 
-class StandingTest(InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCase):
+class StandingTest(WindowChecks, InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -64,6 +65,7 @@ class StandingTest(InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCas
         self.runner.inspect.side_effect = lambda: deepcopy(self.state)
         self.runner.authorize.side_effect = lambda: dict(self.scope)
         self.runner.upload.side_effect = self.fake_upload
+        self.setup_window()
         self.use("baseline")
         env = {"CLOUDFLARE_ACCOUNT_ID": "a"*32, "LEGACY_CF_PAGES_PROJECT": gate.STANDING_TEST_PROJECT,
                "LEGACY_D1_ID": DB, "LEGACY_DEPLOY_ORIGIN": TEST_ORIGIN}
@@ -92,11 +94,11 @@ class StandingTest(InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCas
         db = self.state["database"]
         proof = gate.object_hash(gate.stable_json(db["backup"]))
         if operation == "wall":
-            db.update(total=3, eligible_fixtures=2, distinct_approved_pair=True, wall_sessions_clear=True,
+            db.update(wall_primary_staff_respite_enabled=True, total=3, eligible_fixtures=2, distinct_approved_pair=True, wall_sessions_clear=True,
                       migration={"database": DB, "additive_only": True, "backup_digest": proof,
                                  "schema_sha256": gate.object_hash(trial.SCHEMA.read_bytes()),
                                  "applied_at": now.isoformat()})
-        self.scope = {"operation": operation, "restore_mail": True,
+        self.scope = {"operation": operation, "preview_strategy": "locked-restore", "restore_mail": True,
                       "preview_digest": digest(self.state["project"]["deployment_configs"]["preview"]),
                       "upload_digest": digest(self.state["upload_config"]) if operation != "baseline" else None,
                       "backup_digest": proof, "production_digest": "f"*64, "target": trial.TARGET, "project": gate.STANDING_TEST_PROJECT,
@@ -108,7 +110,8 @@ class StandingTest(InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCas
                       "baseline_digest": gate.object_hash(self.base.read_bytes()) if operation != "baseline" else None}
 
     def fake_upload(self, argv, cwd, *, deployment_digest):
-        self.assertEqual(deployment_digest, digest(self.state["upload_config"]))
+        self.assertTrue(self.locked)
+        self.assertEqual(deployment_digest, digest(self.state["project"]["deployment_configs"]["preview"]))
         self.assertEqual(argv, ["pages", "deploy", "assets", "--project-name", "legacy-hub",
                                 "--branch", "customer-test", "--commit-hash", self.scope["sha"],
                                 "--commit-dirty=false", "--no-bundle"])
@@ -121,7 +124,7 @@ class StandingTest(InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCas
                 row["aliases"] = []
                 row["fixture_access"] = False
         row = deployment(self.previous, self.scope["sha"], self.op in ("wall", "restore"))
-        row.update(deepcopy(self.state["upload_config"]))
+        row.update(deepcopy(self.state["project"]["deployment_configs"]["preview"]))
         records.append(row)
         return self.previous
 

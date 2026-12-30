@@ -51,7 +51,8 @@ release to production. Keep the production environment, mail and data unchanged.
 For offline planning run
 `python3 scripts/governed_deploy.py standing-test baseline BUNDLE NEW_RECEIPT --plan SNAPSHOT`.
 Use the synthetic examples in `tests/standing-test-contract.py` and
-`tests/standing_serving.py`. Plans never contact the host or count as verification.
+`tests/standing_serving.py`. The locked launcher example lives in
+`tests/standing_window.py`. Plans never contact the host or count as verification.
 Only the protected launcher calls `main(custodian=...)`. Keep Access inputs in
 the operator pipe. Check the original authorization for each operation.
 
@@ -73,12 +74,19 @@ Keep sibling previews and production unchanged.
   `upload_config`. Read the installed configuration from each deployment itself.
   Include only checked nonsecret variables and redacted presence metadata.
   The installed projection must match the proposed fields after upload.
-- Set `scoped_upload_ready` only when the launcher can apply the reviewed
-  configuration specifically to Customer-Test and preserve shared settings.
-  Under its lock, `upload(argv, cwd, deployment_digest=...)` must confirm the
-  configuration still matches that digest, apply it to the named deployment
-  and return its UUID. Stop if only a generic upload inheriting project defaults
-  is available. The command does not supply a provider adapter.
+- Authorize only `preview_strategy: "locked-restore"`. Supply
+  `locked_preview_ready: true` only when the protected launcher can enforce
+  the window below for both release and rollback. The command coordinates
+  the steps in `scripts/standing_preview.py`. The operator supplies the lock
+  and provider adapter. A local mutex alone cannot exclude other uploaders.
+- Include stable redacted settings and aliases for every preview in
+  `deployments`. Include `d1_databases` and `env_vars` maps even when
+  confirmed empty. Exclude volatile timestamps. Check actual `fixture_access`
+  separately from alias ownership. Only the former active deployment may
+  relinquish the Customer-Test alias and its fixture access. Include
+  `other_hosts_denied` for the active installation and retain that evidence
+  on the previous one. Sibling pin comparisons include configuration and
+  aliases even if the commit is unchanged.
 - Verify protected bindings privately, including Staff, Access and the two
   inbox settings. Report only `protected_bindings_verified` and
   `respite_matches_inbox` as booleans. Compare `PORTAL_RESPITE_TEST_CAREGIVER_ID`
@@ -93,6 +101,46 @@ Keep sibling previews and production unchanged.
   Omit the key only for confirmed absence during rehearsal. Stop on unknown
   status. These observations cannot prove secret byte equality or delivery.
 
+### Locked Preview window
+
+Follow [the in-place decision](https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8232695253)
+and [mail timing clarification](https://github.com/jjones447/legacy-caregiver-hub/issues/174#issuecomment-8232827648)
+for each upload, including recovery. Baseline and offline planning never patch.
+Keep snapshots under operator custody. Only redacted projections reach this tool.
+All acknowledgements and lock checks below must return the boolean `True`.
+
+1. `custodian.exclusive_preview(account=..., project_id=...)` must exclude
+   **every** other preview upload and settings writer for this project. Drain
+   in-flight work first. Hold through restoration and verification. The yielded
+   window's `held()` checks current ownership. Keep the freeze in effect on
+   uncertainty, including process loss, until operator reconciliation.
+2. `window.snapshot_preview(preview_digest=..., mail_source=...)` saves
+   `deployment_configs.preview` before any patch. Confirm the shared D1
+   `42be536c`, all touched settings, and recovery of protected values. The
+   mail source denotes the approved Vaultwarden item referenced by `301c500b`.
+   Resolve the exact authorized item privately. Never write a masked value
+   back. Stop if recovery is uncertain.
+3. `window.patch_preview(deployment_digest=..., mail_source=...)` changes
+   only the reviewed Preview settings. Use sole D1 `89aeb50d`. For Phase 1,
+   `mail_source=None` means explicitly remove the binding. Simply omitting
+   it from a patch can leave mail enabled. For Phase 2 and rollback, apply
+   the approved mail source. Read back the temporary project preview using
+   the same complete redacted projection as `upload_config`. Never echo
+   the proposal as observed state. On a match, the launcher runs exactly
+   one `custodian.upload(argv, cwd, deployment_digest=...)` under this lock
+   and returns its deployment UUID.
+4. Immediately after **every attempt**, including partial patch or failed
+   upload, `window.restore_preview(preview_digest=..., mail_source=...)`
+   restores the saved shared D1 and all touched settings, including mail
+   from the approved item. This runs in `finally` before smoke tests or
+   rehearsal. Read back the identical shared digest even on response loss.
+   Only the installed rehearsal copy stays mail-free. The command checks
+   its own deployment, previous deployments, alias and production evidence
+   under the lock and again after smoke. Never replay an uncertain upload.
+   If execution is killed, use the private snapshot to reconcile and restore
+   shared settings before lifting the freeze. A failed readback is an incident,
+   never evidence of successful recovery.
+
 ### Sequence
 
 1. **Baseline** — Before changes, export and verify the serving database and
@@ -100,12 +148,16 @@ Keep sibling previews and production unchanged.
    Supply aggregate `table_counts` for all ten tables listed in `TRIAL_TABLES`.
    Missing tables or saved answers stop the account switch. Run `baseline`
    against `5488f8fd` at `ffe8c032` with mail present, Wall off and the original
-   pairing. It checks four routes without uploading. Start fresh version 4
+   pairing. It checks four routes without uploading. Start fresh version 5
    receipts on the serving database. Discard any staging evidence for this run.
 2. **Wall rehearsal** — Apply the reviewed additive schema separately. Preserve
    the original caregiver unchanged and ineligible. Add exactly two approved
    active fictional Wall members with both test tags. Pair **Open Test Caregiver
-   Portal** and Respite to the first new member. Confirm the moderator and
+   Portal** and Respite to the first new member. Staff enables Respite for
+   that member via the existing Staff grant. On each Wall and mail restore
+   inspection set `database.wall_primary_staff_respite_enabled` only from
+   the enabled Staff eligibility row for the paired primary account.
+   No grant is required to roll back to the original account. Confirm the moderator and
    clear prior Wall sessions. Set both Wall switches on and omit the mail
    binding only on this installation. Run `wall` with the sealed `25e7d1c2`
    bundle and `--baseline VERIFIED_RECEIPT`. Perform the
