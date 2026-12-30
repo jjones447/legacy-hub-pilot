@@ -3,6 +3,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { onRequestGet as getEvents } from '../functions/api/events.js';
+import publicPack from '../functions/_lib/site-helper-public-pack.mjs';
+
+test('the Events fallback and public guide omit retired program cards', () => {
+  const html = readFileSync(new URL('../events.html', import.meta.url), 'utf8');
+  const excerpts = publicPack.filter(item => item.url === '/events.html').map(item => item.text);
+  assert.match(html, /Virtual Support Group/);
+  assert.ok(excerpts.length);
+  const retired = /Memory Social|Wellness Grant Info Session/i;
+  assert.doesNotMatch(html, retired);
+  assert.doesNotMatch(excerpts.join('\n'), retired);
+});
 
 const source = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const renderSource = source.slice(source.indexOf('function publicEventTime('), source.indexOf("document.addEventListener('DOMContentLoaded', function()", source.indexOf('function publicEventTime(')));
