@@ -41,3 +41,44 @@ Examine the failed step and the available receipt before retrying. Inspect the P
 For an approved production application rollback, select the prior deployment UUID from `rollback` in the production receipt, verify its SHA and binding in the provider, and roll back to it in Pages. Confirm all four routes on the production origin after the change. For preview aliases, use the known-good sealed artifact through the approved branch-specific recovery path. [Cloudflare Pages rollbacks](https://developers.cloudflare.com/pages/configuration/rollbacks/)
 
 The prior Pages version must be compatible with the added schema. If database recovery is required, stop and obtain the separate incident approval, evaluate writes since the pre-apply bookmark and use the D1 recovery runbook. Keep Pages and D1 receipts together. [Cloudflare D1 Time Travel](https://developers.cloudflare.com/d1/reference/time-travel/)
+
+## In-place Customer-Test
+
+The `standing-test` command targets only the existing Customer-Test link on
+the preview branch. This path has no GitHub Actions setup. It cannot promote a
+release to production. Keep the production environment, mail and data unchanged.
+
+For offline planning run
+`python3 scripts/governed_deploy.py standing-test baseline BUNDLE NEW_RECEIPT --plan SNAPSHOT`.
+Use the fictional scope and inventory shapes in
+`tests/standing-test-contract.py`. Plans never contact the host or count as
+verification. The protected operator launcher calls `main(custodian=...)`.
+Its `authorize()` checks the original approval and sealed release, `inspect()`
+returns current redacted evidence, and `upload(argv, cwd)` runs the scoped
+Pages operation. Keep Access inputs in the operator pipe. Require complete
+inventory, including inactive URLs. Stop on missing evidence or a mismatch.
+
+1. **Baseline** — Before changing the preview, verify the D1 export, recovery
+   copy and original row fingerprints. Remove the preview mail key only under
+   the approved change. Confirm the serving deployment's actual binding and
+   mail settings separately from the preview defaults. Use `baseline` with
+   the approved sealed Wall-off bundle. It checks the existing deployment
+   `5488f8fd` at `ffe8c032` and verifies the four routes without uploading.
+2. **Wall** — After that receipt, the custodian separately reconciles and
+   applies the additive candidate schema and creates exactly two approved
+   fictional members. Keep existing records unchanged and ineligible. Check
+   the intended account behind **Open Test Caregiver Portal** and continuity
+   of earlier entries before switching any selection. Confirm the moderator,
+   clear previous Wall sessions and verify the preview has no mail key.
+   Run `wall` with the sealed `25e7d1c2` bundle and `--baseline VERIFIED_RECEIPT`.
+   Confirm **Open second test caregiver** and the [two-member checks](../community-wall-slice1.md#two-member-rehearsal-on-customer-test).
+3. **Rollback** — Turn off the preview Wall and rehearsal flags and invalidate
+   Wall sessions. Run `rollback` with the original sealed baseline bundle and
+   the same verified baseline receipt. This restores the code while preserving
+   the preview database, including the additive tables and moderation history.
+   Check the retired Wall deployment can no longer use the fixtures, and
+   recheck Profile, Respite, Journey and Staff on the familiar link.
+
+Use a new receipt path per operation. Reconcile any pending or uploaded
+result with the provider before retrying. Keep backups and binding values
+private. The source PR grants no deployment or customer communication authority.

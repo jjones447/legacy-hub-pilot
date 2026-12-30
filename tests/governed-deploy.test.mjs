@@ -10,6 +10,18 @@ test('governed deploy refuses invalid release evidence before provider writes', 
   });
 });
 
+test('standing TEST rehearses baseline, Wall and rollback without provider calls', () => {
+  execFileSync('python3', ['-B', 'tests/standing-test-contract.py'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+});
+
+test('safe-path invocation resolves the reviewed mode and refuses a missing custodian', () => {
+  assert.throws(() => execFileSync('python3', ['-I', '-B', 'scripts/governed_deploy.py',
+    'standing-test', 'baseline', 'fixture', 'unused'], { stdio: 'pipe' }),
+  error => error.status === 1 && error.stderr.toString().includes('authorized TEST launcher'));
+});
+
 test('staging is automatic and production credentials require a manual protected lane', () => {
   const workflows = new URL('../.github/workflows/', import.meta.url);
   const staging = readFileSync(new URL('legacy-staging.yml', workflows), 'utf8');
