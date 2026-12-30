@@ -1,6 +1,11 @@
 // #174. The verified page session owns start/reset/dispose.
 // Follow portal-support-transport.mjs for same-origin, uncached cookie requests.
 // Wall writes additionally require a proof bound to this session and role.
+const centralTime = new Intl.DateTimeFormat('en-US', {
+  timeZone:'America/Chicago', month:'short', day:'numeric', year:'numeric',
+  hour:'numeric', minute:'2-digit', timeZoneName:'short',
+});
+
 function wallTransport(win, staff) {
   const path = staff ? '/api/staff/community-wall' : '/api/portal/community-wall';
   return async ({before, afterReport, reviewHidden, reviewPosts, command, proof}) => {
@@ -117,9 +122,9 @@ export function mountCommunityWall(root, {request, staff = false} = {}) {
     const article = element('article');
     if (staff) {
       article.append(element('h3', 'Report · ' + row.reason),
-        element('p', new Date(row.reported_at * 1000).toUTCString()));
+        element('p', centralTime.format(row.reported_at * 1000)));
     } else {
-      article.append(element('h3', row.author_label), element('p', new Date(row.created_at * 1000).toUTCString()));
+      article.append(element('h3', row.author_label), element('p', centralTime.format(row.created_at * 1000)));
     }
     article.append(element('p', row.body));
     if (staff) {
@@ -233,7 +238,7 @@ export function mountCommunityWall(root, {request, staff = false} = {}) {
         button('Back to reports', () => load()));
       for (const post of result.posts) {
         const article = element('article');
-        article.append(element('h4', new Date(post.created_at * 1000).toUTCString()),
+        article.append(element('h4', centralTime.format(post.created_at * 1000)),
           element('p', post.body), removal(post));
         list.append(article);
       }
