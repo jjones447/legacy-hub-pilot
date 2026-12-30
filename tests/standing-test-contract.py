@@ -18,24 +18,16 @@ import governed_deploy as gate
 import standing_test as trial
 from standing_in_place import InPlaceChecks
 from standing_restore import RestoreChecks
+from standing_serving import DB, TABLES, ServingChecks, config, digest, shared
 
 TEST_ORIGIN = "https://customer-test.legacy-hub-5qo.pages.dev"
 STAGING_ORIGIN = "https://staging.caregiversanctuary.org"
 STAGING_ALIAS = "https://staging.legacy-hub-5qo.pages.dev"
 PROJECT = "11111111-1111-4111-8111-111111111111"
-DB = trial.PREVIEW_DB
 START = trial.ROLLBACK_ID
 OLD = "33333333-3333-4333-8333-333333333333"
 NEW = "44444444-4444-4444-8444-444444444444"
 RESTORED = "55555555-5555-4555-8555-555555555555"
-
-
-def config(on):
-    flags = {"ENVIRONMENT": {"value": "preview"}}
-    if on:
-        flags.update({k: {"value": "1"} for k in (trial.WALL, trial.PRACTICE, "PORTAL_TEST_INBOX_ENABLED",
-                                                  "PORTAL_PREVIEW_MAIL_ENABLED")})
-    return {"env_vars": flags, "d1_databases": {"LEGACY_DB": {"id": DB}}, "compatibility_date": "2026-07-01"}
 
 
 def deployment(uid, sha, wall):
@@ -47,21 +39,21 @@ def deployment(uid, sha, wall):
 
 def inventory():
     backup = {"database": DB, "verified": True, "export_sha256": "d"*64, "rows_digest": "e"*64,
-              "original_count": 21, "verified_at": (datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat()}
+              "original_count": 1, "verified_at": (datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat()}
     return {"project": {"id": PROJECT, "name": gate.STANDING_TEST_PROJECT,
                         "subdomain": "legacy-hub-5qo.pages.dev", "domains": ["caregiversanctuary.org"], "source": None,
                         "production_branch": "main", "deployment_configs": {
                             "production": {"d1_databases": {"LEGACY_DB": {"id": trial.PRODUCTION_DB}}},
-                            "preview": config(False)}},
-            "production_digest": "f"*64,
-            "database": {"uuid": DB, "name": "legacy-hub-db-staging", "backup": backup,
-                         "preserved_count": 21, "preserved_digest": "e"*64, "original_wall_eligible": 0,
-                         "total": 21, "eligible_fixtures": 0, "migration": None, "other_fixture_access": False},
-            "complete": True, "access_enforced": True, "account": "a"*32,
+                            "preview": shared()}},
+            "production_digest": "f"*64, "mail_restore_ready": True, "vaultwarden_item_authorized": True,
+            "database": {"uuid": DB, "name": "legacy-schedule-411-qualification-db", "backup": backup,
+                         "table_counts": dict.fromkeys(TABLES, 0), "preserved_count": 1, "preserved_digest": "e"*64, "original_wall_eligible": 0,
+                         "total": 1, "eligible_fixtures": 0, "migration": None, "other_fixture_access": False},
+            "complete": True, "scoped_upload_ready": True, "access_enforced": True, "account": "a"*32,
             "deployments": [deployment(START, trial.ROLLBACK_SHA, False)]}
 
 
-class StandingTest(InPlaceChecks, RestoreChecks, unittest.TestCase):
+class StandingTest(InPlaceChecks, RestoreChecks, ServingChecks, unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -95,16 +87,19 @@ class StandingTest(InPlaceChecks, RestoreChecks, unittest.TestCase):
                 (assets / f).write_text(f + sha)
             (self.bundle / "release.json").write_bytes(gate.stable_json(
                 {"sha": sha, "assets": gate.artifact_hashes(assets)}))
-        self.state["project"]["deployment_configs"]["preview"] = config(operation == "wall")
+        self.state["upload_config"] = config(wall, restore=operation == "restore") if operation != "baseline" else None
         self.base = self.root / "baseline.json"
         db = self.state["database"]
         proof = gate.object_hash(gate.stable_json(db["backup"]))
         if operation == "wall":
-            db.update(total=23, eligible_fixtures=2, distinct_approved_pair=True, wall_sessions_clear=True,
+            db.update(total=3, eligible_fixtures=2, distinct_approved_pair=True, wall_sessions_clear=True,
                       migration={"database": DB, "additive_only": True, "backup_digest": proof,
                                  "schema_sha256": gate.object_hash(trial.SCHEMA.read_bytes()),
                                  "applied_at": now.isoformat()})
-        self.scope = {"operation": operation, "backup_digest": proof, "production_digest": "f"*64, "target": trial.TARGET, "project": gate.STANDING_TEST_PROJECT,
+        self.scope = {"operation": operation, "restore_mail": True,
+                      "preview_digest": digest(self.state["project"]["deployment_configs"]["preview"]),
+                      "upload_digest": digest(self.state["upload_config"]) if operation != "baseline" else None,
+                      "backup_digest": proof, "production_digest": "f"*64, "target": trial.TARGET, "project": gate.STANDING_TEST_PROJECT,
                       "account": "a"*32, "project_id": PROJECT, "database": DB, "environment": "preview",
                       "origin": TEST_ORIGIN, "sha": sha, "branch": trial.BRANCH, "previous": self.previous,
                       "valid_from": (now - timedelta(minutes=1)).isoformat(),
@@ -112,7 +107,8 @@ class StandingTest(InPlaceChecks, RestoreChecks, unittest.TestCase):
                       "artifact": gate.verified_artifact(self.bundle, sha),
                       "baseline_digest": gate.object_hash(self.base.read_bytes()) if operation != "baseline" else None}
 
-    def fake_upload(self, argv, cwd):
+    def fake_upload(self, argv, cwd, *, deployment_digest):
+        self.assertEqual(deployment_digest, digest(self.state["upload_config"]))
         self.assertEqual(argv, ["pages", "deploy", "assets", "--project-name", "legacy-hub",
                                 "--branch", "customer-test", "--commit-hash", self.scope["sha"],
                                 "--commit-dirty=false", "--no-bundle"])
@@ -125,7 +121,7 @@ class StandingTest(InPlaceChecks, RestoreChecks, unittest.TestCase):
                 row["aliases"] = []
                 row["fixture_access"] = False
         row = deployment(self.previous, self.scope["sha"], self.op in ("wall", "restore"))
-        row.update(deepcopy(self.state["project"]["deployment_configs"]["preview"]))
+        row.update(deepcopy(self.state["upload_config"]))
         records.append(row)
         return self.previous
 
