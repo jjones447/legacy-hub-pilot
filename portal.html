@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="styles.css?v=1c0fd6edd9cf">
 <link rel="stylesheet" href="portal-support-ui.css?v=a3565a284d27">
 <link rel="stylesheet" href="profile-page.css?v=b1c536b00ec8">
+<link rel="stylesheet" href="private-journal.css?v=01d0dbc44ced">
 <link rel="stylesheet" href="portal-respite.css?v=4e237c19b2a7">
 <link rel="icon" href="favicon.ico" sizes="32x32">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -167,6 +168,44 @@
 
     <section class="panel mt-16" id="respite" aria-label="Respite Registration" hidden></section>
     <div id="portalDashboardContent">
+    <section id="privateJournal" aria-labelledby="journalHeading" class="panel mt-16" hidden>
+      <header class="journal-header">
+        <div>
+          <p class="journal-kicker">My wellness</p>
+          <h2 id="journalHeading">Private Journal</h2>
+        </div>
+        <span class="journal-badge">No Staff sharing</span>
+      </header>
+      <p>Practice with made-up details only. Entries stay out of the Community Wall and Staff views.</p>
+      <p id="journalStatus" role="status" aria-live="polite" tabindex="-1"></p>
+      <div id="journalList">
+        <button type="button" class="btn btn-plum" id="journalNew">Write an entry</button>
+        <h3>Past entries</h3>
+        <p id="journalEmpty">Your first entry will appear here after you save it.</p>
+        <ul id="journalEntries" aria-label="Saved journal entries"></ul>
+        <button type="button" class="btn btn-outline" id="journalMore" hidden>Show older entries</button>
+      </div>
+      <div id="journalEditor" hidden>
+        <label for="journalText"><strong id="journalLabel">New entry</strong></label>
+        <p class="small" id="journalPrompt">Write freely, or start with “What felt manageable today?”</p>
+        <textarea id="journalText" rows="8" autocomplete="off" spellcheck="false" autocorrect="off"
+          aria-describedby="journalPrompt journalSize"></textarea>
+        <p id="journalSize" class="small"></p>
+        <div class="journal-actions">
+          <button type="button" class="btn btn-plum" id="journalSave">Save entry</button>
+          <button type="button" class="btn btn-outline" id="journalCancel">Back to entries</button>
+          <button type="button" class="btn btn-outline" id="journalDelete">Delete entry</button>
+        </div>
+        <div id="journalConfirm" role="group" aria-labelledby="journalQuestion" hidden>
+          <p id="journalQuestion"></p>
+          <div class="journal-actions">
+            <button type="button" class="btn btn-plum" id="journalKeep">Keep writing</button>
+            <button type="button" class="btn btn-outline" id="journalYes"></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="portalCommunityWall" class="panel mt-16" aria-label="Community wall" hidden></section>
     <details class="mt-16" id="portalWellnessSample">
       <summary id="portalPreviewToggle">Preview a filled-out portal (sample data)</summary>
@@ -375,10 +414,11 @@
 </footer>
 <!-- SHARED:footer:end -->
 
+<script type="module" src="private-journal-ui.mjs?v=e4f00f7a4f86"></script>
 <script type="module" src="community-wall-ui.mjs?v=862eb69e0a1e"></script>
 <script type="module" src="portal-respite-bootstrap.mjs?v=6432113c0d12"></script>
 <script type="module" src="portal-support-bootstrap.mjs?v=79bbb7ca4102"></script>
-<script src="app.js?v=522be07007ec"></script>
+<script src="app.js?v=bb0a5384ec0b"></script>
 <script src="nav-v2.js"></script>
 <script src="resource-save.js?v=2b81d50834e4"></script>
 </body>

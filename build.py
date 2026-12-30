@@ -131,7 +131,7 @@ PAGE_METADATA = {
     "portal.html": {
         "title": "Caregiver Portal — Legacy Home & Respite Care Foundation",
         "description": "Your events, your wellness and your resources, in one place.",
-        "stylesheets": ("portal-support-ui.css", "profile-page.css", "portal-respite.css"),
+        "stylesheets": ("portal-support-ui.css", "profile-page.css", "private-journal.css", "portal-respite.css"),
     },
     "programs-events.html": {
         "title": "Programs & Events — Legacy Home & Respite Care Foundation",
@@ -338,6 +338,8 @@ def render_coming_soon_head() -> str:
 def asset_versions() -> dict:
     """Return 12-hex-char SHA-256 prefixes for versioned root stylesheet and script assets."""
     return {
+        "private-journal-ui.mjs": hashlib.sha256((ROOT / "private-journal-ui.mjs").read_bytes()).hexdigest()[:12],
+        "private-journal.css": hashlib.sha256((ROOT / "private-journal.css").read_bytes()).hexdigest()[:12],
         "community-wall-ui.mjs": hashlib.sha256((ROOT / "community-wall-ui.mjs").read_bytes()).hexdigest()[:12],
         "portal-respite.css": hashlib.sha256((ROOT / "portal-respite.css").read_bytes()).hexdigest()[:12],
         "portal-respite-bootstrap.mjs": hashlib.sha256((ROOT / "portal-respite-bootstrap.mjs").read_bytes()).hexdigest()[:12],
